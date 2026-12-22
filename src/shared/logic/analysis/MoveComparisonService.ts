@@ -103,6 +103,13 @@ export function computeConfidence(input: ConfidenceInput): {
 export const SEPARATE_EVAL_FAILED_REASON =
   'User move was not included in MultiPV candidates, and separate user move evaluation failed.'
 
+function sameTablebaseResult(analysis: EngineAnalysis): boolean {
+  const resultOf = (move: string | undefined) =>
+    analysis.tablebase?.moves.find((item) => item.move === move)?.result
+  const best = resultOf(analysis.bestMove)
+  return best !== undefined && best === resultOf(analysis.userMove)
+}
+
 /**
  * 由 EngineAnalysis 建立完整 MoveComparisonResult。
  * 未提供 userMove 時回傳 unknown / low（result payload 仍需 moveComparison）。
@@ -117,8 +124,13 @@ export function compareMove(
 
   // evaluation 已為原局面行棋方視角（§2.15.8），直接相減；
   // 任一為 null 時必須為 null（§2.13.2）
-  const scoreDifference: number | null =
-    evalBest === null || evalUser === null ? null : evalBest - evalUser
+  // 殘局庫的結果相同（都必勝、都是和棋）就是一樣好：剩下的只是分出勝負的回合數，
+  // 相減會把「多一回合才贏」算成好幾兵的錯誤。
+  const scoreDifference: number | null = sameTablebaseResult(analysis)
+    ? 0
+    : evalBest === null || evalUser === null
+      ? null
+      : evalBest - evalUser
 
   const extraReasons: string[] = []
   extraReasons.push(...analysis.warnings)

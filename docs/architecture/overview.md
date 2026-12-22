@@ -90,8 +90,10 @@ Workspace
 - 引擎監聽與 AI 生成不因切換右側檢視或頂層頁面而卸載；只有使用者按「停止」、局面不合法或引擎不可用才停止排程。
 - Live 採有界 movetime 搜尋區段連續串接：先快速產生可用結果，再以較長區段持續加深；錯誤使用 1、2、4、5 秒上限退避重試。不能直接改成 `go infinite`，因為每段完成後的穩定 analysis ID 是 AI session 與持久化的邊界。
 - 常用動作直接顯示；低頻局面功能放在「局面工具」選單。
+- 輪到哪一方走在棋盤上方直接切換，不必打開擺棋工具。
+- 解說屬於某一個局面，但不隨棋盤離開而消失：`useConversationHistory` 管理目前的解說與「先前的解說」；走回同一局面會自動接回，也可以從清單回到當時的局面。資料來源是 `AppData.conversations`，不另存一份。
 - 原始輸出、主引擎選擇與收藏工具由頂部「分析資料」展開，不占用右側教練空間。
-- 設定依用途分成 AI、本機引擎、資料與系統三類，分類導覽固定在設定內容上方。解說預算不是使用者設定（`explain/budget.ts` 常數；設定 schema v5）；本機診斷紀錄的匯出／清除在「資料與系統」。
+- 設定依用途分成 AI、本機引擎、資料與系統三類，分類導覽固定在設定內容上方。解說預算不是使用者設定（`explain/budget.ts` 常數；設定 schema v6）；本機診斷紀錄的匯出／清除在「資料與系統」。
 - 錯題本／待理解頁面上方都有搜尋（錯題本另加錯誤等級與理解狀態篩選），沿用 `.list-toolbar` 樣式，篩選結果數與總數並列顯示在頁首右上角。
 
 ## 4. 資料流
@@ -122,7 +124,8 @@ BoardState change
 解說只走 v2 管線（`src/main/ai/explain/`；v1 Harness 已於 P4-1 刪除），每一步都有固定上限：
 
 ```text
-事實表（程式重播 PV 算出）
+驗證理由（researchReasons 分兩輪問引擎「不走這步會怎樣」→ verifyReasons 判斷成不成立）
+  → 事實表（已確認的理由＋重播走法；不含分數與子數）
   → 純文字 prompt（promptV2）
   → AnswerCheck 客觀檢查
   → 有硬錯就修正一次
@@ -131,7 +134,9 @@ BoardState change
 
 - `resolveExplanationCredential()` 是 production 唯一注入 API Key 的入口；prompt 由 `promptV2` 組裝。多輪 `conversationHistory`、追問與目標語言都必須經 v2 管線送進模型，不可只停留在 renderer 顯示或 IPC 型別。計畫見 `docs/plans/ai-chat-reliability-v2.md`。
 - AI 請求與 Live refinement 可平行執行。Conversation 必須綁定發問當下捕捉的 analysis ID 與 FEN，AI 完成事件不得改用當時最新的 Live result。
-- AnswerCheck 只擋客觀錯誤（不存在的著法、吃子／將軍與事實矛盾、內部格式外洩、輪走方錯誤、截斷等）；以分數當理由、空泛詞只記軟警告。
+- 主線上出現的吃子或威脅不是理由。新增理由類型時，必須有引擎探測證明「沒走首選就不成立」，並在 `tests/fixtures/explain-v2/reason-probes.json` 加上真引擎錄下的局面。
+- 殘局雲庫的結果在分析階段就寫進 `EngineAnalysis`（`tablebase` 欄位），之後的比較、顯示與解說沿用同一份，不另走一條路。
+- AnswerCheck 只擋客觀錯誤（不存在的著法、吃子／將軍與事實矛盾、內部格式外洩、輪走方錯誤、截斷等）；以分數當理由、空泛詞、內部稱呼與報子數只記軟警告。
 - 連線中斷、暫時性 429 只自動重試一次；模型呼叫有固定預算（`explain/budget.ts`），不能形成無限 loop。
 - `xiangqiKnowledge.ts` 是可檢索的結構化本機知識庫；只把與局面相關的小段放進 prompt。它協助低階模型理解術語，但永遠不能冒充本局引擎證據。
 - 穩定術語參考來源包括中國象棋協會 2020 規則術語、世界象棋聯合會入門與記譜資料，以及公開術語分類。知識定義均重新整理，不逐字複製來源。

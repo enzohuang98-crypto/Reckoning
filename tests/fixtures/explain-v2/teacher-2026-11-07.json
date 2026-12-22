@@ -1,0 +1,30 @@
+{
+  "note": "老師 2026-11-07 線上評測用的局面與提問；teacher 是老師當場的意見（人工評分對照用，不是自動斷言）。",
+  "cases": [
+    { "id": "mid-1-why-best", "fen": "3ak1b2/4a4/4b4/4N3R/2p1r4/P3p1B2/2P1c4/4B4/4A4/3AK4 w - - 0 1", "mode": "question",
+      "question": "為什麼要走車一平四",
+      "teacher": ["要講：不讓黑方卒5平6 吃相，這就是原因，只講這個就很完美", "錯：車四進三將軍（那是送車）、馬五進七吃士（大子換小子還會被吃回，人不會這樣走）"] },
+    { "id": "mid-2-why-best-with-own-move", "fen": "1nbak3r/4a4/2c1bc2n/p3p1p1p/2p6/2P6/P3P1P1P/N1CNB1C2/9/2BAKA1R1 w - - 0 1", "mode": "question",
+      "userMove": "c2c3", "userMoveReason": "黑方若卒三進一 我可以馬六進七吃卒 接著換炮後可馬九進七順便出子",
+      "question": "為什麼要走炮七平八",
+      "teacher": ["首選的理由講得好", "沒回答：為什麼我實戰的炮七進一比較差（希望不用另外問，預設就講）", "錯：黑方車9平8 盯住紅車（紅車可以直接吃，黑方不會這樣走）"] },
+    { "id": "mid-2-why-worse", "fen": "1nbak3r/4a4/2c1bc2n/p3p1p1p/2p6/2P6/P3P1P1P/N1CNB1C2/9/2BAKA1R1 w - - 0 1", "mode": "question",
+      "userMove": "c2c3", "question": "炮七進一為什麼比首選差?",
+      "teacher": ["要講：炮離開七路，黑方卒3進1、馬六進七之後打不到炮", "錯：失去車二進九的先手（不走炮七進一也不能車二進九）、關鍵是車9平8", "看不懂：「你的線」；子數比較是廢話"] },
+    { "id": "open-1-horse-edge", "fen": "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C2C4/9/RNBAKABNR b - - 1 1", "mode": "question",
+      "userMove": "h9i7", "question": "這步可不可以走？",
+      "teacher": ["對：馬8進9 是敗著，因為沒有處理炮五進四吃中卒", "希望講得出專有名詞：空頭炮"] },
+    { "id": "open-2-why-best", "fen": "r1bakab2/9/1cn3n1c/p3p1p1p/2PC3r1/6P2/P3P3P/1C4N2/9/RNBAKABR1 b - - 4 7", "mode": "question",
+      "question": "首選的好處是什麼",
+      "teacher": ["對：黑車離開紅車的攻擊、之後可以馬3進4 吃炮", "錯：車到6路可以看紅四路仕（車吃仕會被吃回，盲子）"] },
+    { "id": "open-2-compare-two", "fen": "r1bakab2/9/1cn3n1c/p3p1p1p/2PC3r1/6P2/P3P3P/1C4N2/9/RNBAKABR1 b - - 4 7", "mode": "question",
+      "question": "車八平六跟車八進五的差別",
+      "teacher": ["當時回答「引擎資料沒有顯示這步之後的主線，無法說明」", "車8進5 已經換車，再說「如果黑方不處理會被吃車」是廢話"] },
+    { "id": "end-1-two-horses", "fen": "4k4/4a2N1/1N1ab4/9/2b6/9/9/9/9/4K4 w - - 0 1", "mode": "question",
+      "question": "1. 紅方可以贏嗎? 2. 為什麼要帥五平四?",
+      "teacher": ["這是必勝殘局，要講必勝，不是「大優、很有希望」", "正著是帥五平四；說它比馬八進九差是錯的（引擎沒算出來，雲庫有答案）"] },
+    { "id": "end-2-hard", "fen": "5k3/9/4br3/3NR4/2b6/9/9/8B/4A4/2BAK4 w - - 0 1", "mode": "question",
+      "question": "為什麼要仕五進四",
+      "teacher": ["正著的關鍵是不讓黑車將軍", "錯：說是為了車五退一的威脅（不走仕五進四也可以車五退一，和這步沒關係）"] }
+  ]
+}

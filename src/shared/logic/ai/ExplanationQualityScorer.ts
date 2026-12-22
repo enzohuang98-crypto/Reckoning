@@ -20,7 +20,10 @@ export function scoreUsedAsReason(text: string): boolean {
   return false
 }
 
-/** 空泛詞：出現且句中沒有任何具體著法或象棋機制詞時，視為帶過。 */
+/**
+ * 空泛詞：出現且句中沒有任何具體著法或象棋機制詞時，視為帶過。
+ * 不含「差不多」：兩步棋真的差不多好時，照實說就是正確答案。
+ */
 export const VAGUE_PHRASES = [
   '大致上',
   '基本上',
@@ -36,7 +39,6 @@ export const VAGUE_PHRASES = [
   '局面复杂',
   '各有優劣',
   '各有千秋',
-  '差不多',
   '還可以',
   '还可以',
   '不太好',

@@ -1,27 +1,42 @@
 /**
- * 由引擎分析（與可選的著法比較）組出整張事實表：首選線／實戰線重播、評估、錯誤等級與差距、
- * 其他候選、兩線差異、關鍵著法檢查（引擎回答的「如果…」），以及殘局時的棋子清單。
+ * 由引擎分析與理由驗證的探測組出整張事實表：形勢、首選的已確認理由、要比較的著法各差在哪、
+ * 之後的走法，以及殘局時的棋子清單。
  */
 
 import type { BoardState, PieceColor, PieceType } from '../../../types/BoardState'
-import type { EngineAnalysis, IdeaProbeLine, IdeaProbes } from '../../../types/EngineAnalysis'
+import type { EngineAnalysis, ReasonProbes } from '../../../types/EngineAnalysis'
 import type { MoveComparisonResult } from '../../../types/MoveComparisonResult'
 import { formatChineseMove } from '../../board/ChineseNotation'
 import { parseFen } from '../../board/fen'
+import { isKingInCheck } from '../../board/moves'
+import { classifyMistakeLevel } from '../MoveComparisonService'
+import {
+  EQUAL_MOVE_PAWNS,
+  isLosingMate,
+  isWinningMate,
+  verifyReasons,
+  type VerifiedReasons
+} from '../verifiedReasons'
 import { INVENTORY_ORDER, opponent } from './common'
 import { buildLineFacts } from './lineFacts'
-import { factScore } from './score'
 import {
-  MAX_FACT_DIFFERENCES,
   MAX_INVENTORY_PIECES,
+  type ComparedMoveFact,
   type ExplanationFacts,
-  type FactDifference,
-  type IdeaFact,
-  type IdeaKind,
-  type LineFacts,
   type MoveFact,
-  type PlyFact
+  type OutlookFact
 } from './types'
+
+const MAX_ALTERNATIVES = 2
+
+export interface FactResearch {
+  /** 引擎探測結果；沒有引擎可問時不提供，事實表就不列任何理由。 */
+  probes?: ReasonProbes
+  /** 要和首選比較的著法（UCI）；未提供時就是分析裡的棋手著法。 */
+  comparedMoves?: readonly string[]
+  /** 棋手的著法（UCI）；未提供時用分析裡的棋手著法。 */
+  userMove?: string
+}
 
 function boardInventory(board: BoardState): Record<PieceColor, PieceType[]> | undefined {
   const pieces: Record<PieceColor, PieceType[]> = { red: [], black: [] }
@@ -38,173 +53,133 @@ function startsWith(line: readonly string[] | undefined, move: string): string[]
   return moves[0] === move ? moves : [move, ...moves]
 }
 
-function firstCapture(line: LineFacts): PlyFact | undefined {
-  return line.plies.find((ply) => ply.captured !== null)
-}
-
-function firstCheck(line: LineFacts): PlyFact | undefined {
-  return line.plies.find((ply) => ply.givesCheck)
-}
-
-function sameCaptures(left: LineFacts, right: LineFacts): boolean {
-  return (['red', 'black'] as const).every(
-    (side) => left.captures[side].join(',') === right.captures[side].join(',')
-  )
-}
-
-function buildDifferences(bestLine: LineFacts, userLine: LineFacts | undefined): FactDifference[] {
-  if (!userLine) return []
-  const differences: FactDifference[] = []
-  const bestCapture = firstCapture(bestLine)
-  const userCapture = firstCapture(userLine)
-  if (!bestCapture && !userCapture) {
-    differences.push({
-      kind: 'no_captures',
-      plies: Math.min(bestLine.plies.length, userLine.plies.length)
-    })
-  } else {
-    const [line, capture, other] =
-      bestCapture && (!userCapture || bestCapture.ply <= userCapture.ply)
-        ? (['best', bestCapture, userCapture] as const)
-        : (['user', userCapture!, bestCapture] as const)
-    differences.push({
-      kind: 'first_capture',
-      line,
-      ply: capture.ply,
-      side: capture.side,
-      piece: capture.piece,
-      captured: capture.captured!,
-      otherLineCaptureFirstAt: other?.ply ?? null
-    })
-  }
-  const bestCheck = firstCheck(bestLine)
-  const userCheck = firstCheck(userLine)
-  if (bestCheck || userCheck) {
-    const [line, check, other] =
-      bestCheck && (!userCheck || bestCheck.ply <= userCheck.ply)
-        ? (['best', bestCheck, userCheck] as const)
-        : (['user', userCheck!, bestCheck] as const)
-    differences.push({
-      kind: 'first_check',
-      line,
-      ply: check.ply,
-      side: check.side,
-      otherLineCheckAt: other?.ply ?? null
-    })
-  }
-  if (!sameCaptures(bestLine, userLine)) {
-    differences.push({ kind: 'material', best: bestLine.captures, user: userLine.captures })
-  }
-  return differences.slice(0, MAX_FACT_DIFFERENCES)
-}
-
-/** 關鍵那一手：這條線裡「做事」的一方，從 fromPly 起第一個吃子、將軍或製造新威脅的著法。 */
-function keyPlyOf(line: LineFacts, side: PieceColor, fromPly: number): number | null {
-  const key = line.plies.find(
-    (ply) =>
-      ply.ply >= fromPly &&
-      ply.side === side &&
-      (ply.captured !== null || ply.givesCheck || ply.threats.length > 0)
-  )
-  return key?.ply ?? null
-}
-
 /**
- * 把引擎回答的「如果…」重播成事實，並標出關鍵的那一手。
- * 照樣應著的第 1、2 手是首選與對手照走的應著，關鍵從第 3 手（輪走方的回應）找起。
+ * 把評估換成文字等級。門檻只影響「稍好／明顯占優」這類形容詞，不參與錯誤分級（§2.13）；
+ * 「必勝」只留給殘局庫與殺棋，引擎分數再高也只說勝勢。
  */
-function buildIdeas(analysis: EngineAnalysis, probes: IdeaProbes | undefined): IdeaFact[] {
-  if (!probes) return []
+function buildOutlook(analysis: EngineAnalysis): OutlookFact | undefined {
   const side = analysis.sideToMove
-  const ideas: IdeaFact[] = []
-  const add = (kind: IdeaKind, probe: IdeaProbeLine | undefined, actor: PieceColor, fromPly: number): void => {
-    if (!probe || probe.moves.length === 0) return
-    if (
-      kind === 'sameReply' &&
-      (probe.startFen !== analysis.positionFen || probe.moves[0] !== analysis.bestMove)
-    ) {
-      return
+  if (analysis.tablebase) {
+    const { result, plies } = analysis.tablebase
+    if (result === 'draw') return { level: 'tablebase_draw' }
+    return {
+      level: 'tablebase_win',
+      favours: result === 'win' ? side : opponent(side),
+      rounds: Math.ceil(plies / 2)
     }
-    const line = buildLineFacts(probe.startFen, probe.moves)
-    const keyPly = keyPlyOf(line, actor, fromPly)
-    if (keyPly === null) return
-    const reply = kind === 'sameReply' ? line.plies[1]?.move : undefined
-    ideas.push({ kind, side: actor, ...(reply ? { reply } : {}), line, keyPly })
   }
-  add('opponentThreat', probes.opponentThreat, opponent(side), 1)
-  add('sameReply', probes.sameReply, side, 3)
-  add('bestThreat', probes.bestThreat, side, 1)
-  return ideas
+  const value = analysis.scoreAfterBestMove?.comparableValue
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  const favours = value >= 0 ? side : opponent(side)
+  if (isWinningMate(value) || isLosingMate(value)) return { level: 'mate', favours }
+  const size = Math.abs(value)
+  if (size < 0.5) return { level: 'even' }
+  return { level: size < 1.5 ? 'slight' : size < 3 ? 'clear' : 'winning', favours }
 }
 
-/** 由引擎分析（與可選的著法比較）建立事實表。 */
+function resultRank(result: 'win' | 'draw' | 'loss'): number {
+  return result === 'win' ? 2 : result === 'draw' ? 1 : 0
+}
+
+function buildAlternatives(
+  analysis: EngineAnalysis,
+  exclude: ReadonlySet<string>,
+  display: (uci: string) => string
+): MoveFact[] {
+  const moves = analysis.tablebase
+    ? analysis.tablebase.moves
+        .filter((item) => item.result === analysis.tablebase!.result)
+        .map((item) => item.move)
+    : analysis.candidateMoves
+        .filter(
+          (candidate) =>
+            candidate.evaluation !== null &&
+            analysis.evaluationAfterBestMove !== null &&
+            analysis.evaluationAfterBestMove - candidate.evaluation < EQUAL_MOVE_PAWNS
+        )
+        .map((candidate) => candidate.move)
+  return moves
+    .filter((move) => !exclude.has(move))
+    .slice(0, MAX_ALTERNATIVES)
+    .map((uci) => ({ uci, move: display(uci) }))
+}
+
 export function buildExplanationFacts(
   analysis: EngineAnalysis,
   comparison?: MoveComparisonResult | null,
-  probes?: IdeaProbes
+  research: FactResearch = {}
 ): ExplanationFacts {
   const startFen = analysis.positionFen
   const parsed = parseFen(startFen)
-  const displayOf = (uci: string, fallback?: string): string =>
-    (parsed.valid ? formatChineseMove(parsed.board, uci) : null) ?? fallback ?? uci
-  const bestMove: MoveFact = {
-    uci: analysis.bestMove,
-    move: displayOf(analysis.bestMove, analysis.displayBestMove),
-    ...(factScore(analysis.scoreAfterBestMove) ? { score: factScore(analysis.scoreAfterBestMove) } : {})
-  }
-  const bestLine = buildLineFacts(
-    startFen,
-    startsWith(analysis.principalVariation, analysis.bestMove)
-  )
-  const hasUserMove = Boolean(analysis.userMove)
-  const userIsBest = hasUserMove && analysis.userMove === analysis.bestMove
-  const userMove: MoveFact | undefined = analysis.userMove
-    ? {
-        uci: analysis.userMove,
-        move: displayOf(analysis.userMove, analysis.displayUserMove),
-        ...(factScore(analysis.scoreAfterUserMove) ? { score: factScore(analysis.scoreAfterUserMove) } : {})
-      }
-    : undefined
-  const userLine =
-    analysis.userMove && !userIsBest
-      ? buildLineFacts(
-          startFen,
-          startsWith(analysis.userMovePrincipalVariation, analysis.userMove)
-        )
-      : undefined
-  // 殺棋分數換算成「兵」沒有意義（例如殺 1 對殺 2 會被算成約 1 兵的差距），
-  // 這時只呈現兩邊的評估文字（殺 N），不列錯誤等級與兵數。
-  const involvesMate =
-    analysis.scoreAfterBestMove?.type === 'mate' ||
-    analysis.scoreAfterUserMove?.type === 'mate'
-  const comparable =
-    !involvesMate &&
-    comparison &&
+  const display = (uci: string): string =>
+    (parsed.valid ? formatChineseMove(parsed.board, uci) : null) ??
+    (uci === analysis.bestMove ? analysis.displayBestMove : undefined) ??
+    (uci === analysis.userMove ? analysis.displayUserMove : undefined) ??
+    uci
+  const userMove = research.userMove ?? analysis.userMove
+  const comparedMoves = [
+    ...new Set(research.comparedMoves ?? (userMove ? [userMove] : []))
+  ].filter((move) => move !== analysis.bestMove)
+
+  // 分析時已比較過的那一步，差距與等級以畫面上的結果為準（§2.13），不用短搜尋重判。
+  const knownGaps = new Map<string, number>()
+  if (
+    comparison?.userMove &&
     comparison.positionFen === startFen &&
-    comparison.userMove === analysis.userMove
-  const gap = comparable ? comparison!.scoreDifference : null
-  const ideas = buildIdeas(analysis, probes)
+    typeof comparison.scoreDifference === 'number' &&
+    Number.isFinite(comparison.scoreDifference)
+  ) {
+    knownGaps.set(comparison.userMove, comparison.scoreDifference)
+  }
+  const verified: VerifiedReasons | null = research.probes
+    ? verifyReasons({ positionFen: startFen, bestMove: analysis.bestMove }, research.probes, knownGaps)
+    : null
+
+  const tablebaseOf = (move: string) => analysis.tablebase?.moves.find((item) => item.move === move)?.result
+  const compared = comparedMoves.map((move): ComparedMoveFact => {
+    const checked = verified?.compared.find((item) => item.uci === move)
+    const tablebase = tablebaseOf(move)
+    const gap = checked?.gap ?? knownGaps.get(move) ?? null
+    const equal = tablebase
+      ? resultRank(tablebase) === resultRank(analysis.tablebase!.result)
+      : checked?.equal ?? (gap !== null && gap < EQUAL_MOVE_PAWNS)
+    const level = classifyMistakeLevel(gap)
+    const line =
+      research.probes?.compared.find((item) => item.move === move)?.after?.moves ??
+      (move === analysis.userMove
+        ? analysis.userMovePrincipalVariation
+        : analysis.candidateMoves.find((item) => item.move === move)?.principalVariation)
+    return {
+      uci: move,
+      move: display(move),
+      isUserMove: move === userMove,
+      equal,
+      ...(!equal && !tablebase && level !== 'unknown' ? { level } : {}),
+      ...(gap !== null ? { gapPawns: Math.round(gap * 100) / 100 } : {}),
+      ...(tablebase ? { tablebase } : {}),
+      costs: equal ? [] : checked?.costs ?? [],
+      line: buildLineFacts(startFen, startsWith(line, move))
+    }
+  })
+
+  const mainLine = startsWith(analysis.principalVariation, analysis.bestMove)
+  const probedLine = research.probes?.best?.moves ?? []
+  const bestLine = buildLineFacts(startFen, probedLine.length > mainLine.length && mainLine.length < 2 ? probedLine : mainLine)
+  const outlook = buildOutlook(analysis)
+  const inventory = parsed.valid ? boardInventory(parsed.board) : undefined
   return {
     positionFen: startFen,
     sideToMove: analysis.sideToMove,
-    bestMove,
-    ...(userMove ? { userMove } : {}),
-    userIsBest,
-    ...(comparable && comparison!.mistakeLevel !== 'unknown'
-      ? { mistakeLevel: comparison!.mistakeLevel }
-      : {}),
-    ...(typeof gap === 'number' && Number.isFinite(gap)
-      ? { scoreGapPawns: Math.round(gap * 100) / 100 }
-      : {}),
+    inCheck: parsed.valid && isKingInCheck(parsed.board.grid, parsed.board.sideToMove),
+    ...(outlook ? { outlook } : {}),
+    bestMove: { uci: analysis.bestMove, move: display(analysis.bestMove) },
+    ...(userMove ? { userMove: { uci: userMove, move: display(userMove) } } : {}),
+    userIsBest: userMove === analysis.bestMove,
+    reasons: verified?.reasons ?? [],
+    reasonsChecked: verified !== null && research.probes?.best !== undefined,
     bestLine,
-    ...(userLine ? { userLine } : {}),
-    candidates: analysis.candidateMoves.slice(0, 3).map((candidate) => ({
-      uci: candidate.move,
-      move: displayOf(candidate.move, candidate.displayMove),
-      ...(factScore(candidate.score) ? { score: factScore(candidate.score) } : {})
-    })),
-    differences: buildDifferences(bestLine, userLine),
-    ...(ideas.length > 0 ? { ideas } : {}),
-    ...(parsed.valid && boardInventory(parsed.board) ? { inventory: boardInventory(parsed.board) } : {})
+    compared,
+    alternatives: buildAlternatives(analysis, new Set([analysis.bestMove, ...comparedMoves]), display),
+    ...(inventory ? { inventory } : {})
   }
 }

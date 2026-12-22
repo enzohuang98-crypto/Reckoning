@@ -27,6 +27,9 @@ export interface AIConversation {
   id: string
   analysisId: string
   positionFen: string
+  /** 這段解說比較的著法（UCI）；回到局面後追問「這步」要知道是哪一步。沒有指定著法時省略。 */
+  move?: string
+  displayMove?: string
   createdAt: string
   updatedAt: string
   messages: ConversationMessage[]
@@ -156,6 +159,12 @@ function sanitizeConversation(value: unknown): AIConversation | null {
     id: value.id,
     analysisId: value.analysisId,
     positionFen: value.positionFen,
+    ...(typeof value.move === 'string' && /^[a-i][0-9][a-i][0-9]$/.test(value.move)
+      ? { move: value.move }
+      : {}),
+    ...(typeof value.displayMove === 'string' && value.displayMove.length <= 12
+      ? { displayMove: value.displayMove }
+      : {}),
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
     messages: messages as ConversationMessage[]

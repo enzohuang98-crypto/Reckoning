@@ -296,6 +296,33 @@
   font-size: 17px;
 }
 
+.side-to-move {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.side-to-move-btn {
+  padding: 5px 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 8px;
+  color: var(--color-text-soft);
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.side-to-move-btn[aria-pressed='true'] {
+  border-color: transparent;
+  color: #fff;
+  background: #2f2a26;
+}
+
+.side-to-move-btn.red[aria-pressed='true'] {
+  background: #b5473b;
+}
+
 .board-wrap {
   display: grid;
   min-height: 0;

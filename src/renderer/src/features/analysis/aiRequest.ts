@@ -22,6 +22,8 @@ export interface PendingAiRequest {
   conversationMessages: ConversationMessage[]
   analysisId: string
   positionFen: string
+  move?: string
+  displayMove?: string
   resultSnapshot: EngineAnalysisResultPayload
   provider: AIExplanationResponse['provider']
   model: string

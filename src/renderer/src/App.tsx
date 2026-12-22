@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { parseFen } from '@shared/logic/board/fen'
-import type { AIConversation, SavedPosition } from '@shared/types/AppData'
+import type { SavedPosition } from '@shared/types/AppData'
 import type { AppSettings } from '@shared/types/Settings'
 import type { AppUpdateStatus } from '@shared/types/AppUpdate'
 import type { UserGuess } from '@shared/types/UserGuess'
@@ -14,6 +14,7 @@ import { StartupScreen } from './app/StartupScreen'
 import { AnalysisWorkspace } from './features/workspace/AnalysisWorkspace'
 import { useAppDataStore } from './features/app-data/useAppDataStore'
 import { useBoardWorkspace } from './features/board/useBoardWorkspace'
+import { useConversationHistory } from './features/explanations/useConversationHistory'
 import { SettingsPage } from './pages/SettingsPage'
 import { SetupWizard } from './pages/SetupWizard'
 import {
@@ -47,11 +48,9 @@ export function App(): JSX.Element {
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null)
   const [updateError, setUpdateError] = useState<string | null>(null)
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings())
-  const [activeConversation, setActiveConversation] = useState<AIConversation | null>(null)
   const [setupState, setSetupState] = useState<SetupState>(() =>
     isSetupCompleted() ? 'done' : 'checking'
   )
-  const pendingConversationId = useRef<string | null>(null)
   const hasUnsavedAnalysisDraftRef = useRef(false)
 
   const {
@@ -209,16 +208,6 @@ export function App(): JSX.Element {
     }
   }, [setupState, setDataError])
 
-  useEffect(() => {
-    const conversationId = pendingConversationId.current
-    pendingConversationId.current = null
-    setActiveConversation(
-      conversationId
-        ? appData.conversations.find((item) => item.id === conversationId) ?? null
-        : null
-    )
-  }, [board.fen])
-
   const openPosition = useCallback(
     (fen: string): void => {
       const parsed = parseFen(fen)
@@ -242,20 +231,18 @@ export function App(): JSX.Element {
     [updateAppData]
   )
 
-  const changeConversation = useCallback(
-    (conversation: AIConversation | null): void => {
-      setActiveConversation(conversation)
-      if (!conversation) return
-      updateAppData((current) => ({
-        ...current,
-        conversations: [
-          conversation,
-          ...current.conversations.filter((item) => item.id !== conversation.id)
-        ]
-      }))
-    },
-    [updateAppData]
-  )
+  const {
+    activeConversation,
+    previous: previousConversations,
+    openPreviousId,
+    changeConversation,
+    reopenConversation
+  } = useConversationHistory({
+    boardFen: board.fen,
+    conversations: appData.conversations,
+    updateAppData,
+    openPosition
+  })
 
   const savePosition = useCallback(
     (name: string): void => {
@@ -350,6 +337,9 @@ export function App(): JSX.Element {
         }
         conversation={activeConversation}
         onConversationChange={changeConversation}
+        previousConversations={previousConversations}
+        openPreviousId={openPreviousId}
+        onReopenConversation={reopenConversation}
         onRecordGuess={recordGuess}
         onOpenAiSettings={() => setActiveTab('settings')}
         onUnsavedDraftChange={(hasUnsavedDraft) => {

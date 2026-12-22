@@ -62,6 +62,7 @@ const conversation = {
   createdAt: 't',
   updatedAt: 't',
   messages: [
+    { id: 'm0', role: 'assistant', text: '**第一則結論**\n- 第一則理由', createdAt: 't' },
     { id: 'm1', role: 'user', text: '為什麼我這步不好？', createdAt: 't' },
     { id: 'm2', role: 'assistant', text: '因為……', createdAt: 't' }
   ]
@@ -81,6 +82,11 @@ act(() => {
     />
   )
 })
+// 最新回答連同它的問題一起顯示；更早的回答收在紀錄裡，用同一套排版（不露出星號、條列分行）。
+assert.deepEqual(renderer!.root.findByProps({ className: 'latest-question' }).children, ['問：', '為什麼我這步不好？'])
+const past = renderer!.root.findByProps({ className: 'conversation-history' })
+assert.deepEqual(past.findAllByType('li').map((item) => item.children.join('')), ['第一則理由'])
+assert.equal(JSON.stringify(renderer!.toJSON()).includes('**'), false)
 const [input] = renderer!.root.findAllByType('input')
 assert.ok(input, 'follow-up box renders once there is an answer')
 assert.match(String(input.props.placeholder), /接著追問/)

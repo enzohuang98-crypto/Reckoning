@@ -3,7 +3,7 @@
  *
  * 手動擺棋：預設為移動模式；先點棋子、再點目的地即可搬移。
  * 選取調色盤棋子後可放置/替換棋子；選「清除」可移除棋子。
- * 可切換輪走方。每次變更即時重算 FEN 回呼上層。
+ * 棋盤上方隨時可切換輪走方。每次變更即時重算 FEN 回呼上層。
  */
 
 import { useEffect, useLayoutEffect, useState } from 'react'
@@ -272,10 +272,27 @@ export function BoardEditor({
             </span>
           )}
         </div>
-        {guessSelectionActive && (
+        {guessSelectionActive ? (
           <button className="btn ghost small" onClick={onGuessSelectionCancel}>
             取消選擇
           </button>
+        ) : (
+          <div className="side-to-move" role="group" aria-label="輪到哪一方走">
+            <span className="muted small">輪到</span>
+            {(['red', 'black'] as const).map((side) => (
+              <button
+                type="button"
+                key={side}
+                className={`side-to-move-btn ${side}`}
+                aria-pressed={board.sideToMove === side}
+                onClick={() => {
+                  if (board.sideToMove !== side) setSide(side)
+                }}
+              >
+                {side === 'red' ? '紅方走' : '黑方走'}
+              </button>
+            ))}
+          </div>
         )}
       </div>
       <div
@@ -361,23 +378,6 @@ export function BoardEditor({
         </div>
         {renderPalette('red')}
         {renderPalette('black')}
-        <div className="palette-group">
-          <span className="palette-label">輪走方</span>
-          <div className="row gap">
-            <button
-              className={`btn ${board.sideToMove === 'red' ? '' : 'ghost'}`}
-              onClick={() => setSide('red')}
-            >
-              紅方先
-            </button>
-            <button
-              className={`btn ${board.sideToMove === 'black' ? '' : 'ghost'}`}
-              onClick={() => setSide('black')}
-            >
-              黑方先
-            </button>
-          </div>
-        </div>
         <div className="palette-group">
           <span className="palette-label">保存局面</span>
           <div className="row gap">

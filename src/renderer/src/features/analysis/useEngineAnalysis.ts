@@ -401,7 +401,8 @@ export function useEngineAnalysis({
         rootAnalysisMovetimeMs,
         userMoveEvalMovetimeMs,
         multiPv: settings.multiPv
-      }
+      },
+      useEndgameCloud: settings.useEndgameCloud
     })
     if (actualMove && automatic && !refinement) {
       engineDeadlineTimer.current = window.setTimeout(() => {

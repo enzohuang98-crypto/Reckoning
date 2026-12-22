@@ -4,7 +4,12 @@
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { buildExplanationFacts, formatFactsForPrompt } from '../../../src/shared/logic/analysis/ExplanationFacts'
+import {
+  buildExplanationFacts,
+  buildLineFacts,
+  formatFactsForPrompt,
+  MAX_FACT_LINE_PLIES
+} from '../../../src/shared/logic/analysis/ExplanationFacts'
 import { compareMove } from '../../../src/shared/logic/analysis/MoveComparisonService'
 import { checkAnswer } from '../../../src/shared/logic/ai/AnswerCheck'
 import { loadLiveCases } from '../../../tools/acceptance/explain-v2-live'
@@ -20,41 +25,32 @@ function factsText(id: string, language: 'zh-TW' | 'zh-CN' | 'en' = 'zh-TW'): st
   return formatFactsForPrompt(facts, language)
 }
 
-// 1. 評估用兵、標明視角：黑方走時 +0.10 是「以黑方來看」，不是原始的「10」。
+// 1. 形勢與差距只給文字等級，不給分數：老師 2026-11-07 說分數與子數對棋手是廢話，給了數字模型就會照抄。
 const black = factsText('black-to-move')
-assert.ok(black.includes('評估都以黑方來看，單位是兵'), black)
-assert.ok(black.includes('引擎首選：馬8進7（評估 +0.10 兵）'), black)
-assert.ok(black.includes('棋手著法：炮2平5（評估 -1.50 兵）'), black)
-assert.equal(/評估 -?\d{2,}[）)]/.test(black), false, '不再出現原始 centipawn')
-assert.ok(factsText('endgame-rook').includes('（評估 +20.00 兵）'))
-// 殺棋保留「殺 N」，也不需要兵的視角說明。
+assert.ok(black.includes('形勢：雙方差不多。'), black)
+assert.ok(black.includes('- 炮2平5（棋手走的）：比首選差，程度是「嚴重錯誤」'), black)
 const mate = factsText('check-mate-line')
-assert.ok(mate.includes('（評估 殺 1）'), mate)
-assert.equal(mate.includes('單位是兵'), false)
-assert.ok(factsText('black-to-move', 'en').includes("All evals are from Black's point of view, in pawns"))
+assert.ok(mate.includes('形勢：紅方已經有殺棋。'), mate)
+assert.ok(mate.includes('1. 紅 車一進八（將軍）　黑方被將死'), mate)
+assert.ok(mate.includes('黑方無子可動（困斃，算輸）'), mate)
+for (const item of cases) {
+  assert.equal(/評估 |[+-]?\d+\.\d+|\d 兵|吃 \d 子|子數/.test(factsText(item.id)), false, item.id)
+}
+// 沒有引擎探測時不能把主線裡的吃子說成理由。
+assert.ok(black.includes('已確認的理由：沒有（這次沒有引擎可以驗證）'), black)
 
-// 2. 每條線的吃子合計：卒兵互換、馬換炮都是「子數相同」，不再讓模型自己算成得子或虧子。
-assert.ok(black.includes('列出手數內吃子合計：紅方吃掉黑卒；黑方吃掉紅兵（雙方各吃 1 子，子數相同）'), black)
-const blunder = factsText('major-blunder')
-assert.ok(blunder.includes('列出手數內吃子合計：紅方吃掉黑炮；黑方吃掉紅馬（雙方各吃 1 子，子數相同）'), blunder)
+// 2. 之後的走法標明只供說明後續，不是理由；吃子標出是哪一路，第 5 路的兵卒標「中兵／中卒」。
 const capture = factsText('capture-line')
-assert.ok(capture.includes('列出手數內吃子合計：紅方吃掉黑馬；黑方吃掉紅炮（雙方各吃 1 子，子數相同）'), capture)
-// 沒有吃子的線不加這一行；不做子力價值換算（不出現「值」「划算」）。
-assert.equal((factsText('opening-inaccuracy').match(/吃子合計/g) ?? []).length, 0)
-assert.equal(/划算|值錢|價值/.test(black + blunder + capture), false)
-assert.ok(factsText('major-blunder', 'en').includes('each side captured 1, equal piece count'))
+const blunder = factsText('major-blunder')
+assert.ok(black.includes('只供說明後續，不是理由'), black)
+assert.ok(capture.includes('1. 紅 炮二進七（吃黑8路馬）　2. 黑 車9平8（吃紅二路炮）'), capture)
+assert.ok(black.includes('2. 紅 炮五進四（吃黑中卒、將軍）'), black)
+assert.ok(blunder.includes('2. 黑 炮8進7（吃紅二路馬）　3. 紅 車一平二（吃黑8路炮）'), blunder)
+assert.ok(factsText('capture-line', 'en').includes('captures Black'), factsText('capture-line', 'en'))
+// 「下一手可吃」這種沒有驗證過的威脅不再列（盲子的來源）。
+assert.equal(/下一手可吃|吃得回|吃回）/.test(capture + black + blunder), false)
 
-// 3. 被吃與可吃的子標出是哪一路（各方自己右手邊起算），第 5 路的兵卒標「中兵／中卒」。
-assert.ok(capture.includes('1. 紅 炮二進七：吃黑8路馬；未將軍；走完這步，下一手可吃：黑6路士'), capture)
-assert.ok(capture.includes('2. 黑 車9平8：吃紅二路炮'), capture)
-assert.ok(black.includes('2. 紅 炮五進四：吃黑5路卒（中卒）；將軍'), black)
-assert.ok(black.includes('3. 黑 炮5進4：吃紅五路兵（中兵）'), black)
-assert.ok(black.includes('紅九路兵') && black.includes('紅一路兵'), black)
-assert.ok(blunder.includes('2. 黑 炮8進7：吃紅二路馬'), blunder)
-assert.ok(blunder.includes('3. 紅 車一平二：吃黑8路炮'), blunder)
-assert.ok(factsText('opening-inaccuracy', 'en').includes('Black pawn on file 5 (central pawn; cannot be recaptured)'))
-
-// 4. 殘局列出盤面全部棋子：endgame-rook 黑方只剩一個將（live 回答曾說「黑方其他棋子混亂」）。
+// 3. 殘局列出盤面全部棋子：endgame-rook 黑方只剩一個將（live 回答曾說「黑方其他棋子混亂」）。
 const endgame = factsText('endgame-rook')
 assert.ok(endgame.includes('盤面上全部的棋子：紅方 帥、車；黑方 將。'), endgame)
 const pawnEnding = buildExplanationFacts({
@@ -66,16 +62,10 @@ assert.ok(formatFactsForPrompt(pawnEnding).includes('紅方 帥、兵×3；黑�
 assert.equal(factsText('opening-inaccuracy').includes('盤面上全部的棋子'), false)
 assert.ok(factsText('endgame-rook', 'en').includes('All pieces on the board: Red king, rook; Black king.'))
 
-// 5. 「有保護」改說清楚：是「這步走完、下一手吃下去」之後對方能不能吃回（P3-9 live 把它讀成目前狀態）。
-assert.ok(capture.includes('下一手可吃：黑6路士（吃下後對方能用5路將吃回）'), capture)
-assert.ok(black.includes('下一手可吃：紅五路兵（中兵；吃下後對方吃不回）'), black)
-assert.equal(/有保護|無保護|走後可吃/.test(capture + black), false)
-assert.ok(factsText('capture-line', 'en').includes('after this move it can capture next: Black advisor on file 6 (can be recaptured by the king on file 5)'))
-
-// 6. 唯一合法著法由規則引擎數出來：車九進九將軍後，黑方只有將5進1；
+// 4. 唯一合法著法由規則引擎數出來：車九進九將軍後，黑方只有將5進1；
 //    車九退一再將軍時，黑將可以進（將5進1）也可以退（將5退1），所以將5退1 不是唯一。
-assert.ok(endgame.includes('2. 黑 將5進1：唯一合法著法；'), endgame)
-assert.equal(endgame.includes('4. 黑 將5退1：唯一合法著法'), false, endgame)
+assert.ok(endgame.includes('2. 黑 將5進1（唯一合法著法'), endgame)
+assert.equal(endgame.includes('4. 黑 將5退1（唯一合法著法'), false, endgame)
 assert.equal(black.includes('唯一合法著法'), false, '開局沒有唯一合法著法')
 const endgameAnalysis = cases.find((item) => item.id === 'endgame-rook')!.analysis
 const endgameFacts = buildExplanationFacts(endgameAnalysis)
@@ -86,13 +76,7 @@ assert.equal(s3('車九進九將軍，黑方唯一的應法是將5進1。'), fal
 assert.equal(s3('車九退一再將軍，黑方被迫將5退1。'), true)
 assert.equal(s3('這條主線是必然的。'), true)
 
-// 7. 寫出是誰吃回：中卒的保護來自第 2 手馬8進7 走到 7 路的馬（P3-9 live 兩個模型都誤歸給馬2進3）。
-const opening = factsText('opening-inaccuracy')
-assert.ok(opening.includes('3. 紅 炮二平五：') && opening.includes('黑5路卒（中卒；吃下後對方能用7路馬吃回）'), opening)
-assert.ok(black.includes('紅九路兵（吃下後對方能用九路車吃回）'), black)
-assert.ok(factsText('opening-inaccuracy', 'en').includes('can be recaptured by the horse on file 7'))
-
-// 8. 指名某一步「被迫／只能／唯一」，但事實表沒標唯一合法著法 → 硬錯 H8（會觸發一次修正）。
+// 5. 指名某一步「被迫／只能／唯一」，但事實表沒標唯一合法著法 → 硬錯 H8（會觸發一次修正）。
 const hard = (text: string): string[] =>
   checkAnswer({ text, mode: 'position', language: 'zh-TW', facts: endgameFacts }).hardErrors.map((item) => item.code)
 assert.ok(hard('車九退一再將軍，迫使黑方必須將5退1。').includes('H8'))
@@ -114,13 +98,22 @@ assert.equal(
 // S3 遇到否定句不再誤報（P3-9 live：「並非唯一或必然」被標警告）。
 assert.equal(s3('這條主線並非唯一或必然。'), false)
 
-// 9. 主線截在交換中途要註明（P3-9 holdout：只看前 10 手是「紅方多吃 3 子」，其實黑方之後會吃回，評估對黑方有利）。
+// 6. 走法不停在交換中途（P3-9 holdout：只看前幾手像是紅方大賺，其實黑方之後會吃回）：
+//    平常列 6 手；最後一手是吃子時繼續列到交換結束。
+for (const item of loadLiveCases('holdout')) {
+  const facts = buildExplanationFacts(item.analysis, compareMove(item.analysis))
+  for (const line of [facts.bestLine, ...facts.compared.map((entry) => entry.line)]) {
+    assert.ok(line.plies.length <= MAX_FACT_LINE_PLIES, item.id)
+  }
+}
 const midExchange = loadLiveCases('holdout').find((item) => item.id.endsWith('718-10'))!
-const midText = formatFactsForPrompt(buildExplanationFacts(midExchange.analysis, compareMove(midExchange.analysis)))
-assert.ok(midText.includes('紅方多吃 3 子'), midText)
-assert.ok(midText.includes('列出的手數之後下一手還有吃子，交換尚未結束'), midText)
-// 交換已經結束的線不加這句。
-assert.equal(capture.includes('交換尚未結束'), false)
-assert.equal(black.includes('交換尚未結束'), false)
+const exchange = buildExplanationFacts(midExchange.analysis, compareMove(midExchange.analysis)).compared[0].line
+assert.equal(exchange.plies.length, 6, '第 7 手不是吃子，列到第 6 手就好')
+// 老師題 4 的主線：第 7–9 手連續吃子，要一路列到交換結束，不能停在一半。
+const trading = buildLineFacts('r1bakab2/9/1cn3n1c/p3p1p1p/2PC3r1/6P2/P3P3P/1C4N2/9/RNBAKABR1 b - - 4 7', [
+  'h5f5', 'b0c2', 'c7d5', 'c2d4', 'f5i5', 'i3i4', 'i5i4', 'c5d5', 'i4g4', 'b2b4'
+])
+assert.deepEqual(trading.plies.slice(6).map((ply) => ply.captured !== null), [true, true, true])
+assert.equal(trading.plies.length, 9)
 
 console.log('explanationFacts live-case tests passed')

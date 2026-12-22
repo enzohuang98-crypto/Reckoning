@@ -13,7 +13,7 @@ Stage 1–10 的開發歷史已移到 `docs/history/claude-md-stages-1-10.md`（
 ## 技術棧
 
 - Electron + React + TypeScript + Vite（以 `electron-vite` 建置），目標平台 Windows 10/11 64-bit。
-- 一般設定：renderer `localStorage`（`xiangqi.settings`，schema v5，**不含金鑰**）；
+- 一般設定：renderer `localStorage`（`xiangqi.settings`，schema v6，**不含金鑰**）；
   棋局資料：main 的 AppData JSON；機密：Electron `safeStorage`（`SecretStore`，加密落地）。
 - 內建引擎：`resources/engine/` 只隨附兩個 Pikafish 版本（`pikafish.exe`＝AVX2、`pikafish-sse41-popcnt.exe`）與 `pikafish.nnue`
   （GPL v3 + 權重授權條款，不受根目錄 MIT 涵蓋）；登錄為空時 `EngineRegistryService`
@@ -61,9 +61,10 @@ src/
   main/                         # Electron 主行程（Node）
     index.ts                    #   建視窗、註冊 IPC、解析內建引擎路徑
     logger.ts                   #   輸出前遮蔽 apiKey/Authorization/token/舊 License Key
-    engine/                     #   PikafishAdapter（UCI/UCCI 自動偵測、視角反轉）、EngineOutputParser、EngineRegistryService
+    engine/                     #   PikafishAdapter（UCI/UCCI 自動偵測、視角反轉）、EngineOutputParser、EngineRegistryService、
+                                #   EndgameCloudService（殘局先查象棋雲庫）
     ai/
-      explain/                  #   ★ v2 解說管線（唯一路徑）：ExplainPipelineV2、promptV2、repairPrompt、budget
+      explain/                  #   ★ v2 解說管線（唯一路徑）：ExplainPipelineV2、reasonResearch（問引擎驗證理由）、promptV2、repairPrompt、budget
       prepareExplanationExecution.ts # 由驗證過的 payload + 權威 session 建立不可變執行
       explanationCredential.ts  #   唯一把 API key 帶進解說的入口（resolveExplanationCredential）
       AiPreferencesStore.ts     #   OpenRouter 備援模型（最多 2 個 :free；async 原子寫入）
@@ -81,11 +82,12 @@ src/
   renderer/src/                 # React UI（無 Node 權限）
     App.tsx、app/               #   App Shell（分析／設定）、StartupScreen、ErrorBoundary
     features/                   #   analysis（AnalysisPanel、AskCoachForm、CoachView、AiErrorCard…）、board、workspace、
-                                #   explanations、settings（AI／引擎／資料與系統三類）、app-data
+                                #   explanations（含「先前的解說」）、settings（AI／引擎／資料與系統三類）、app-data
     pages/                      #   SettingsPage、SetupWizard
-    storage/localSettings.ts    #   一般設定（schema v5；v4→v5 遷移只丟棄已移除欄位）
+    storage/localSettings.ts    #   一般設定（schema v6；v4／v5 可直接升級）
   shared/                       # 純型別與純邏輯（不得引用 main 或 node:*）
-    logic/analysis/             #   MoveComparisonService、ExplanationFacts（重播 PV 算事實表）、EngineScoreDisplay
+    logic/analysis/             #   MoveComparisonService、reasonProbes／exchange／verifiedReasons（規劃探測、交換計算、判斷理由成不成立）、
+                                #   ExplanationFacts（重播走法＋已確認的理由→事實表）、EngineScoreDisplay
     logic/ai/                   #   AnswerCheck（客觀硬錯 H1–H7／軟警告）、EngineSummary（非 AI 摘要）、aiErrorPresentation、象棋知識庫
     logic/board/                #   FEN、走子規則、中文記譜、PlayOK WXF、PV 重播
     types/                      #   核心型別；ipc.ts 是所有 IPC 通道與 window.api 形狀
@@ -98,17 +100,21 @@ src/
 
 `aiExplanationHandlers` 一律走 v2 管線（`runExplainPipelineV2`）。v1 Harness 與 `XQA_EXPLAIN_PIPELINE=v1` 回滾路徑已於 P4-1 刪除。
 
-1. **事實表**（`ExplanationFacts`）：程式逐手重播首選線與實戰線，算出吃子、將軍、新威脅（吃下後對方能否吃回）、
-   將死／困斃（象棋困斃判負）、唯一合法著法、每條線的吃子合計（只算子數，不做子力價值換算）與兩線差異；
-   評估以輪走方來看、單位是兵；棋子標出第幾路（各方右手邊起算，第 5 路兵卒稱中兵／中卒）；殘局列出全部棋子。
-   模型不用自己推棋盤。檢查前 `AnswerTidy` 只做不改變意思的修整（提示標籤、混用數字的著法）。
-   **關鍵著法檢查**（v0.4.24）：主線假設雙方都下最好的棋，「對手想做什麼」「對手照樣走會怎樣」這類理由主線上看不到。
-   解說前 `findKeyIdeas` 另外問引擎三個「如果…」（`PikafishAdapter.probeIdeas`，三條同時搜尋、各 800 ms、整體 6 秒上限、
-   同局面快取）：對手的威脅（輪走方先不走）、照樣應著（首選之後對手照走實戰線的同一應著）、首選的威脅（首選之後對手不理會）。
-   規劃與截斷在 `shared/logic/analysis/ideaProbes.ts`；事實表只列有吃子／將軍／威脅的假設線，並標出「關鍵」那一手
-   （system 規則 7 要求先講它、用「如果…」語氣）；引擎重點摘要也列出。失敗或逾時就不附，解說照常。
-2. **Prompt v2**：system＋user 純文字，先直接回答、不湊字；只能用事實表裡的著法與事實。
-3. **AnswerCheck**：只查客觀錯誤（不存在的著法、吃子／將軍與事實矛盾、座標或內部格式外洩、
+1. **先驗證理由，再講解**（老師 2026-11-07 評測的根因：主線假設雙方都走最好，所以主線上看到的吃子不等於「為什麼走這步」；
+   把沒驗證過的威脅和子數交給模型，它就會拿來湊理由）。
+   - `researchReasons` 解說前分兩輪問引擎（`PikafishAdapter.evaluateLine`，同時最多數條、整體有時限、同局面快取）：
+     不走首選會怎樣、對手的威脅、首選之後威脅還在不在、首選的後續手段現在就走行不行、棋手的著法之後對手怎麼應。
+   - `verifyReasons` 只留下「值得講、確實因為首選才成立、棋手的著法做不到」的理由，以及棋手那步的代價。
+     門檻與規則都在 `verifiedReasons.ts`；找不到就回報沒有明確的戰術理由，**不得**為了有東西講而放寬。
+   - `ExplanationFacts` 只把已確認的理由寫成理由；之後的走法標明「只供說明後續，不是理由」。
+     不給分數、不給吃子合計、不列「下一手可吃」。殘局列出全部棋子；困斃判負；標出唯一合法著法。
+   - 探測失敗或逾時：照常解說，但事實表標明理由沒有驗證。
+   - **殘局先查雲庫**：盤面 14 子以下時 `EndgameCloudService` 和引擎同時查 chessdb.cn（只送棋盤與輪走方），
+     只採用殘局庫的必勝／必和／必負；查不到、逾時或使用者關閉（設定 → 本機引擎 → 殘局雲庫）就用引擎結果。
+2. **Prompt v2**：system＋user 純文字，第一行直接回答，不用固定小標題；有幾個確認過的理由就講幾個，沒有就直說沒有。
+   禁用棋手看不懂的內部稱呼（「你的線」「主線」）、分數與子數。預設就講實戰和首選差在哪；
+   問題裡寫到的非首選著法（可以兩步）都會一起比較。解說程度（初學／會下棋／棋力高）由設定決定，預設會下棋。
+3. **AnswerCheck**：不要求固定段落，只查客觀錯誤（不存在的著法、吃子／將軍與事實矛盾、座標或內部格式外洩、
    輪走方錯誤、截斷等）；有硬錯就把錯誤清單送回同一模型**修正一次**。
 4. **退路**：主模型 → 一次恢復（空白／截斷）→ 使用者核可的備援 `:free` 模型 → 修正 → 仍失敗交付
    「引擎重點摘要（非 AI 生成）」＋原因。連線中斷先重試同一模型一次，仍失敗照備援／摘要流程；沒有備援時，服務端 5xx／過載也先重試同一模型一次（`unavailable_retry`）；HTTPS 憑證驗證失敗

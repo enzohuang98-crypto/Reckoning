@@ -213,10 +213,11 @@ function isZero(value: string | undefined): boolean {
 
 /**
  * 例外開放的付費模型：P3-9 實戰局面驗收中，免費與便宜模型的解說品質達不到門檻，
- * Claude Sonnet 5.5 達標（2026-10-16）。只開放這份清單，其他付費模型照舊不列；
+ * Claude Sonnet 5.5 達標（2026-10-16）；Claude Sonnet 5.6 以老師評測局面實測後加入（2026-12-22）。只開放這份清單，其他付費模型照舊不列；
  * 標籤註明「付費」，備援模型仍只能選 :free（AiPreferencesStore）。
  */
 export const RECOMMENDED_PAID_OPENROUTER_MODELS: readonly string[] = [
+  'anthropic/claude-sonnet-5.6',
   'anthropic/claude-sonnet-5.5',
   'anthropic/claude-haiku-5.5'
 ]

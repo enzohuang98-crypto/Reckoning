@@ -121,8 +121,14 @@ section('FEN 輸入驗證')
     !parseFen('3k5/9/9/9/9/9/9/9/9/4K4 w - - 1.5 1').valid
   )
   check(
-    '拒絕小於 1 的 fullmove',
-    !parseFen('3k5/9/9/9/9/9/9/9/9/4K4 w - - 0 0').valid
+    '拒絕負數 fullmove',
+    !parseFen('3k5/9/9/9/9/9/9/9/9/4K4 w - - 0 -1').valid
+  )
+  // 老師 2026-11-07：從別的軟體複製的 FEN 結尾是「0 0」，貼上時跳錯。
+  const zeroFullmove = parseFen('3k5/9/9/9/9/9/9/9/9/4K4 w - - 0 0')
+  check(
+    'fullmove 0 視為第 1 回合',
+    zeroFullmove.valid && zeroFullmove.board.fullmoveNumber === 1
   )
 }
 

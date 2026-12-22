@@ -105,7 +105,7 @@ export function AnalysisToolbar({
               id: 'board',
               icon: 'board',
               label: boardToolsOpen ? '收起擺棋工具' : '擺棋與保存局面',
-              description: '替換棋子、設定輪走方與保存局面',
+              description: '替換棋子、清空棋盤與保存局面',
               active: boardToolsOpen,
               onSelect: onToggleBoardTools
             },

@@ -1,44 +1,66 @@
 /**
- * 從棋手打字的問題裡找出目前局面的一步合法著法（純函式）。
- * 棋手常直接在問題裡寫「為什麼要走炮二平五？」而沒有在「你的走法」選棋步；
- * 找到的著法會當成要分析的那一步，讓引擎替它算後續、事實表才有內容可講。
+ * 從棋手打字的問題裡找出目前局面的合法著法（純函式），依出現順序、不重複。
+ * 棋手常直接在問題裡寫「為什麼要走炮二平五？」或「車八平六跟車八進五差在哪？」，
+ * 找到的著法就是要分析、比較的對象。
  *
- * 只比對輪走方的合法著法，數字照記譜慣例：紅方用中文數字（炮二平五）、黑方用阿拉伯數字（馬8進7），
- * 避免把「黑馬2進3」誤認成紅方的馬二進三。繁簡、異體字與紅黑兵種寫法（相／象、仕／士、兵／卒）視為相同。
+ * 記譜慣例是紅方用中文數字（炮二平五）、黑方用阿拉伯數字（馬8進7），但棋手打字常常不分
+ * （老師 2026-11-07 問黑方「車八平六跟車八進五」）。所以先照慣例比對；對不上時，只有在
+ * 對方沒有同名著法、不會認錯人的情況下，才接受另一種數字。繁簡、異體字與紅黑兵種寫法視為相同。
  */
 
-import type { BoardState } from '../../types/BoardState'
+import type { BoardState, PieceColor } from '../../types/BoardState'
 import { formatChineseMove } from '../board/ChineseNotation'
+import { serializeFen, parseFen } from '../board/fen'
 import { formatUciMove, legalMoveCheck } from '../board/moves'
 import { extractMentionedMoves, normalizeMoveText } from './AnswerCheck'
 
 const PIECE_FOLD: Record<string, string> = { 相: '象', 仕: '士', 帥: '將', 卒: '兵' }
+const CHINESE_DIGITS = '一二三四五六七八九'
 
 function foldPieces(move: string): string {
   return [...normalizeMoveText(move)].map((char) => PIECE_FOLD[char] ?? char).join('')
 }
 
-/** 問題裡第一個符合目前局面合法著法的中文記譜，回傳 UCI；沒有就回傳 undefined。 */
-export function findQuestionMove(board: BoardState, question: string): string | undefined {
-  const mentioned = extractMentionedMoves(question)
-  if (mentioned.length === 0) return undefined
-  const legalByNotation = new Map<string, string>()
-  for (let fromRow = 0; fromRow < board.grid.length; fromRow++) {
-    for (let fromCol = 0; fromCol < board.grid[fromRow].length; fromCol++) {
-      if (board.grid[fromRow][fromCol]?.color !== board.sideToMove) continue
-      for (let toRow = 0; toRow < board.grid.length; toRow++) {
-        for (let toCol = 0; toCol < board.grid[toRow].length; toCol++) {
+/** 數字一律換成阿拉伯數字，用來比對「數字寫法和慣例不同」的著法。 */
+function foldDigits(move: string): string {
+  return [...foldPieces(move)]
+    .map((char) => (CHINESE_DIGITS.includes(char) ? String(CHINESE_DIGITS.indexOf(char) + 1) : char))
+    .join('')
+}
+
+/** side 的所有合法著法：摺疊後的中文記譜 → UCI。 */
+function legalNotations(board: BoardState, side: PieceColor): Map<string, string> {
+  const found = new Map<string, string>()
+  const parsed = board.sideToMove === side ? null : parseFen(serializeFen(board.grid, side))
+  const view = parsed?.valid ? parsed.board : board
+  for (let fromRow = 0; fromRow < view.grid.length; fromRow++) {
+    for (let fromCol = 0; fromCol < view.grid[fromRow].length; fromCol++) {
+      if (view.grid[fromRow][fromCol]?.color !== side) continue
+      for (let toRow = 0; toRow < view.grid.length; toRow++) {
+        for (let toCol = 0; toCol < view.grid[toRow].length; toCol++) {
           const move = formatUciMove({ fromRow, fromCol, toRow, toCol })
-          if (!move || !legalMoveCheck(board.grid, board.sideToMove, move).ok) continue
-          const notation = formatChineseMove(board, move)
-          if (notation) legalByNotation.set(foldPieces(notation), move)
+          if (!move || !legalMoveCheck(view.grid, side, move).ok) continue
+          const notation = formatChineseMove(view, move)
+          if (notation) found.set(foldPieces(notation), move)
         }
       }
     }
   }
+  return found
+}
+
+/** 問題裡所有符合目前局面、輪走方合法著法的 UCI。 */
+export function findQuestionMoves(board: BoardState, question: string): string[] {
+  const mentioned = extractMentionedMoves(question)
+  if (mentioned.length === 0) return []
+  const own = legalNotations(board, board.sideToMove)
+  const other = legalNotations(board, board.sideToMove === 'red' ? 'black' : 'red')
+  const ownByDigits = new Map([...own].map(([notation, move]) => [foldDigits(notation), move]))
+  const found: string[] = []
   for (const { move } of mentioned) {
-    const found = legalByNotation.get(foldPieces(move))
-    if (found) return found
+    const notation = foldPieces(move)
+    const match = own.get(notation) ?? (other.has(notation) ? undefined : ownByDigits.get(foldDigits(notation)))
+    if (match && !found.includes(match)) found.push(match)
   }
-  return undefined
+  return found
 }

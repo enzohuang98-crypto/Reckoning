@@ -33,7 +33,12 @@ assert.equal(normalized.aiProvider, 'openrouter')
 assert.equal(normalized.aiModel, 'vendor/model:free')
 assert.equal(normalized.userLevel, 'basic')
 assert.equal(normalized.version, DEFAULT_SETTINGS.version)
-assert.equal(DEFAULT_SETTINGS.version, 5)
+assert.equal(DEFAULT_SETTINGS.version, 6)
+assert.equal(DEFAULT_SETTINGS.userLevel, 'intermediate')
+// 壞掉的值退回預設。
+const broken = normalizeSettings({ userLevel: 'expert', useEndgameCloud: 'yes' }, DEFAULT_SETTINGS)
+assert.equal(broken.userLevel, 'intermediate')
+assert.equal(broken.useEndgameCloud, true)
 
 // renderer 傳來的舊 Harness 模式／預算／證據重用（含超出範圍的值）不再被接受，也不會讓請求失敗。
 const validated = validateGenerateExplanationPayload({

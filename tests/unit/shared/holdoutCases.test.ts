@@ -25,7 +25,10 @@ for (const item of cases) {
   const facts = buildExplanationFacts(item.analysis, comparison)
   levels.add(facts.userIsBest ? 'best' : comparison.mistakeLevel)
   assert.equal(facts.bestLine.warning, undefined, `${item.id} 首選線要能完整重播`)
-  assert.equal(facts.userLine?.warning, undefined, `${item.id} 實戰線要能完整重播`)
+  for (const compared of facts.compared) {
+    assert.equal(compared.line.warning, undefined, `${item.id} 實戰著法之後的線要能完整重播`)
+    assert.ok(compared.line.plies.length > 0, item.id)
+  }
   assert.ok(facts.bestLine.plies.length >= 4, item.id)
   assert.ok(formatFactsForPrompt(facts).length > 0)
 }

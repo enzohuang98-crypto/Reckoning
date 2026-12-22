@@ -662,6 +662,24 @@ check(
     clientEvidenceScript.includes('$EvidenceMaxAgeHours') &&
     clientEvidenceScript.includes('-MaximumRedirection 0')
 )
+const endgameCloudSource = readFileSync(resolve('src/main/engine/EndgameCloudService.ts'), 'utf8')
+check(
+  '殘局雲庫只連固定 HTTPS 網址，不帶 cookie、不跟隨轉址、限制回應大小，且只送棋盤與輪走方',
+  endgameCloudSource.includes("const ENDPOINT = 'https://www.chessdb.cn/chessdb.php'") &&
+    endgameCloudSource.includes("redirect: 'error'") &&
+    endgameCloudSource.includes("credentials: 'omit'") &&
+    endgameCloudSource.includes('readBounded(response)') &&
+    endgameCloudSource.includes("split(' ').slice(0, 2)")
+)
+check(
+  '殘局雲庫要由 renderer 明確開啟，非布林值一律拒絕',
+  validateAnalyzePositionPayload({ ...analysisPayload, useEndgameCloud: undefined }).useEndgameCloud === false &&
+    validateAnalyzePositionPayload({ ...analysisPayload, useEndgameCloud: true }).useEndgameCloud === true &&
+    rejects(
+      () => validateAnalyzePositionPayload({ ...analysisPayload, useEndgameCloud: 'yes' }),
+      SecurityValidationError
+    )
+)
 check(
   'Release tag 必須是 main 上的 annotated tag，工作流程權限採最小化',
   releaseWorkflow.includes("tagType -ne 'tag'") &&

@@ -16,6 +16,7 @@ import {
   EngineAnalysisError,
   type EngineProcessControls
 } from '../engine/PikafishAdapter'
+import { applyEndgameCloud, EndgameCloudService } from '../engine/EndgameCloudService'
 import type { EngineRegistryService } from '../engine/EngineRegistryService'
 import { logger } from '../logger'
 import {
@@ -115,7 +116,8 @@ function validateSelectionToken(value: unknown): string {
 
 export function registerEngineAnalysisHandlers(
   registry: EngineRegistryService,
-  sessionStore: AnalysisSessionStore
+  sessionStore: AnalysisSessionStore,
+  endgameCloud: Pick<EndgameCloudService, 'lookup'> = new EndgameCloudService()
 ): void {
   const activeAnalyses = new Map<string, EngineAnalysisHandle>()
   const enginePathGrants = new EnginePathGrantStore()
@@ -256,7 +258,13 @@ export function registerEngineAnalysisHandlers(
         )
 
       try {
-        const engineAnalysis = await runEngine(primaryAdapter, primaryInstallation)
+        // 雲庫和引擎同時查；lookup 不會丟例外，查不到就沿用引擎結果。
+        const cloudLookup = payload.useEndgameCloud
+          ? endgameCloud.lookup(payload.positionFen, handle.controller.signal)
+          : Promise.resolve(null)
+        const engineResult = await runEngine(primaryAdapter, primaryInstallation)
+        const cloud = await cloudLookup
+        const engineAnalysis = cloud ? applyEndgameCloud(engineResult, cloud) : engineResult
         if (
           handle.controller.signal.aborted ||
           activeAnalyses.get(payload.requestId) !== handle

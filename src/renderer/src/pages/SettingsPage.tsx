@@ -115,6 +115,8 @@ export function SettingsPage({
         <div className="settings-content">
           {activeCategory === 'ai' && (
             <AiSettingsSection
+              userLevel={settings.userLevel}
+              onUserLevelChange={(userLevel) => update({ userLevel })}
               apiKey={ai.apiKey}
               onApiKeyChange={ai.changeApiKey}
               secretStatus={ai.secretStatus}
