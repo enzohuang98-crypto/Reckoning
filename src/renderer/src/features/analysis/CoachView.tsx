@@ -9,6 +9,7 @@ import {
   type AiErrorInput
 } from '@shared/logic/ai/aiErrorPresentation'
 import type { ActualMoveSelection, AiAnswerMeta } from './types'
+import { ConversationMessages } from '../explanations/ConversationMessages'
 import { ExplanationView } from '../explanations/ExplanationView'
 import { AiErrorCard } from './AiErrorCard'
 import { HarnessProgressCard } from './HarnessProgressCard'
@@ -78,7 +79,12 @@ export function CoachView({
 }: Props): JSX.Element {
   const engineAnalysis = result?.engineAnalysis
   const latestMessage = conversation?.messages.at(-1)
-  const historyMessages = conversation?.messages.slice(0, -1) ?? []
+  // 最新回答連同它的問題一起顯示；更早的問答收在下面。
+  const latestQuestion =
+    latestMessage?.role === 'assistant' && conversation?.messages.at(-2)?.role === 'user'
+      ? conversation.messages.at(-2)
+      : undefined
+  const historyMessages = conversation?.messages.slice(0, latestQuestion ? -2 : -1) ?? []
   const errorPresentation =
     error && aiErrorInfo && aiErrorInfo.message === error
       ? presentAiError(aiErrorInfo)
@@ -167,6 +173,7 @@ export function CoachView({
             <h4>AI 解說</h4>
           </div>
 
+          {latestQuestion && <p className="latest-question">問：{latestQuestion.text}</p>}
           {latestMessage.role === 'assistant' ? (
             <ExplanationView text={latestMessage.text} />
           ) : (
@@ -176,12 +183,7 @@ export function CoachView({
           {historyMessages.length > 0 && (
             <details className="conversation-history">
               <summary>先前追問紀錄（{historyMessages.length} 則）</summary>
-              {historyMessages.map((message) => (
-                <div className="conversation-history-message" key={message.id}>
-                  <b>{message.role === 'user' ? '問' : '答'}</b>
-                  <span>{message.text}</span>
-                </div>
-              ))}
+              <ConversationMessages messages={historyMessages} />
             </details>
           )}
         </section>

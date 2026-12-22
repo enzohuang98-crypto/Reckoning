@@ -10,6 +10,7 @@ import {
   AnalysisPanel,
   type AnalysisPanelHandle
 } from '../analysis/AnalysisPanel'
+import { PreviousExplanations } from '../explanations/PreviousExplanations'
 import { AnalysisToolbar } from './AnalysisToolbar'
 import { BoardEditor } from '../board/BoardEditor'
 import { FenInput } from '../board/FenInput'
@@ -44,6 +45,9 @@ interface Props {
   onDeleteSavedPosition: (id: string) => void
   conversation: AIConversation | null
   onConversationChange: (conversation: AIConversation | null) => void
+  previousConversations: AIConversation[]
+  openPreviousId: string | null
+  onReopenConversation: (conversation: AIConversation) => void
   onRecordGuess: (guess: UserGuess) => void
   onOpenAiSettings: () => void
   onUnsavedDraftChange: (hasUnsavedDraft: boolean) => void
@@ -74,6 +78,9 @@ export function AnalysisWorkspace({
   onDeleteSavedPosition,
   conversation,
   onConversationChange,
+  previousConversations,
+  openPreviousId,
+  onReopenConversation,
   onRecordGuess,
   onOpenAiSettings,
   onUnsavedDraftChange
@@ -369,6 +376,15 @@ export function AnalysisWorkspace({
                   onExplanation={() => undefined}
                   onStatusChange={setAnalysisStatus}
                   onOpenAiSettings={onOpenAiSettings}
+                />
+                <PreviousExplanations
+                  conversations={previousConversations}
+                  openId={openPreviousId}
+                  boardFen={board.fen}
+                  onReopen={(conversation) => {
+                    setActualMove(null)
+                    onReopenConversation(conversation)
+                  }}
                 />
               </div>
 

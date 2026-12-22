@@ -305,7 +305,7 @@ async function main(): Promise<void> {
     onStatusChange: () => undefined,
     onOpenAiSettings: () => { openAiSettings += 1 }
   }
-  const panel = (settings: AppSettings, selection = actualMove) => (
+  const panel = (settings: AppSettings, selection: ActualMoveSelection | null = actualMove) => (
     <AnalysisPanel
       ref={panelRef}
       visible
@@ -508,6 +508,26 @@ async function main(): Promise<void> {
       })
     })
     assert.doesNotMatch(textContent(renderer.root), /STALE_RESPONSE_MUST_NEVER_OVERWRITE_NEW_TARGET/)
+
+    // 走回先前解說過的局面：表單已清空，追問「這步」仍要帶著那段解說比較的著法。
+    assert.equal(conversation?.move, 'h2e2')
+    assert.equal(conversation?.displayMove, '炮二平五')
+    await act(async () => {
+      renderer?.update(panel(changedSettings, null))
+      await flushMicrotasks()
+    })
+    const autoStart = [...timers.entries()].find(([, timer]) => timer.delayMs <= 320)
+    assert.ok(autoStart, '回到局面後會自動重新分析')
+    timers.delete(autoStart[0])
+    act(() => autoStart[1].callback())
+    const positionOnly = analysisResult(engineStarts.at(-1)!.requestId)
+    delete positionOnly.engineAnalysis.userMove
+    act(() => engineResultListener?.(positionOnly))
+    const restoredInput = renderer.root.findByProps({ 'aria-label': 'AI 追問' })
+    act(() => restoredInput.props.onChange({ target: { value: '那這步怎麼補救？' } }))
+    act(() => findButton(renderer!, '追問').props.onClick())
+    assert.equal(aiStarts.at(-1)?.followUpQuestion, '那這步怎麼補救？')
+    assert.equal(aiStarts.at(-1)?.attachedMove, 'h2e2')
 
     console.log('AI regeneration retention renderer flow: passed')
   } finally {

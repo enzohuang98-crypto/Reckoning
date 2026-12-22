@@ -97,6 +97,9 @@ async function verifyWorkspaceDraftBlocksInstall(): Promise<void> {
           onDeleteSavedPosition={() => undefined}
           conversation={null}
           onConversationChange={() => undefined}
+          previousConversations={[]}
+          openPreviousId={null}
+          onReopenConversation={() => undefined}
           onRecordGuess={() => undefined}
           onOpenAiSettings={() => undefined}
           onUnsavedDraftChange={(value) => {

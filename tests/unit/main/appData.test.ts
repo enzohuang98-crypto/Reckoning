@@ -70,6 +70,8 @@ const sanitized = sanitizeAppData({
       id: 'conversation-1',
       analysisId: 'analysis-1',
       positionFen: '9/9/9/9/9/9/9/9/9/9 w - - 0 1',
+      move: 'h2e2',
+      displayMove: '炮二平五',
       createdAt: '2026-06-12T00:00:00.000Z',
       updatedAt: '2026-06-12T00:01:00.000Z',
       messages: [
@@ -119,6 +121,11 @@ check(
   sanitized.conversations[0]?.messages[1]?.text === 'Invalid provenance' &&
     sanitized.conversations[0]?.messages[1]?.provider === undefined &&
     sanitized.conversations[0]?.messages[1]?.model === undefined
+)
+
+check(
+  'conversation keeps the move it explained',
+  sanitized.conversations[0]?.move === 'h2e2' && sanitized.conversations[0]?.displayMove === '炮二平五'
 )
 
 const merged = mergeAppData(

@@ -240,6 +240,8 @@ export function useAiExplanation({
           id: pending.conversationId,
           analysisId: pending.analysisId,
           positionFen: pending.positionFen,
+          ...(pending.move ? { move: pending.move } : {}),
+          ...(pending.displayMove ? { displayMove: pending.displayMove } : {}),
           createdAt: pending.conversationCreatedAt ?? now,
           updatedAt: now,
           messages
@@ -310,6 +312,16 @@ export function useAiExplanation({
     const requestId = crypto.randomUUID()
     const aiRequestedAt = Date.now()
     const currentConversation = regenerate ? null : conversationRef.current
+    // 走回先前解說過的局面時，表單已經清空；「這步」指的是那段解說比較的著法。
+    const move = analysisMove || conversationRef.current?.move || undefined
+    const displayMove =
+      move === undefined
+        ? undefined
+        : move === resultSnapshot.engineAnalysis.userMove
+          ? resultSnapshot.engineAnalysis.displayUserMove
+          : move === actualMove?.move
+            ? actualMove.displayMove
+            : conversationRef.current?.displayMove
     const start = retained
       ? cloneExplanationStart(retained.start)
       : {
@@ -327,7 +339,7 @@ export function useAiExplanation({
             currentConversation?.messages
           ),
           followUpQuestion: cleanedQuestion ?? undefined,
-          attachedMove: analysisMove || undefined,
+          attachedMove: move,
           userMoveReason: submittedGuess?.reason,
           engineId: primaryEngineId ?? undefined
         }
@@ -344,6 +356,8 @@ export function useAiExplanation({
           conversationMessages: currentConversation?.messages.slice() ?? [],
           analysisId: resultSnapshot.analysisId,
           positionFen: resultSnapshot.engineAnalysis.positionFen,
+          move,
+          displayMove,
           resultSnapshot,
           provider: settings.aiProvider,
           model: settings.aiModel
