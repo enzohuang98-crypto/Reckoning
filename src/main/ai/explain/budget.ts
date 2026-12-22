@@ -13,13 +13,15 @@ export const RATE_LIMIT_RETRY_MAX_WAIT_MS = 20_000
 /** 服務沒給 Retry-After 時，重試前預設等多久。 */
 export const RATE_LIMIT_DEFAULT_WAIT_MS = 8_000
 
-/** 主線不足時補算一次引擎的上限。 */
-export const ENSURE_LINES_ENGINE_MS = 2_500
-
-/** 關鍵著法檢查（三個「如果…」同時搜尋）每條的搜尋時間。 */
-export const IDEA_PROBE_ENGINE_MS = 800
-/** 關鍵著法檢查整體的上限（含啟動引擎）；超過就不附，解說照常進行。 */
-export const IDEA_PROBE_DEADLINE_MS = 6_000
+/** 理由驗證每一條探測的搜尋時間。 */
+export const REASON_PROBE_ENGINE_MS = 800
+/** 理由驗證同時進行的搜尋數：每條都是獨立的單執行緒引擎，太多會互相搶 CPU 讓分數不準。 */
+export const REASON_PROBE_CONCURRENCY = 4
+/**
+ * 理由驗證整體的上限（含啟動引擎）；超過就只用已問到的證據，解說照常進行。
+ * 一般 7–11 條、分兩輪約 3–5 秒；慢的電腦給到 12 秒，仍遠早於整題 110 秒的截止。
+ */
+export const REASON_PROBE_DEADLINE_MS = 12_000
 
 /**
  * 每次呼叫給正文的輸出上限。只是防止失控的護欄：服務只依實際產生的 tokens 計費，上限高不會多花錢；

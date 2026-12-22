@@ -768,12 +768,15 @@ async function main(): Promise<void> {
     assert.match(form, /取消選擇/)
   })
 
-  await check('設定不再提供加入引擎與解說偏好；只剩一個引擎時不能移除', () => {
+  await check('設定不提供加入引擎；解說只留程度選擇；只剩一個引擎時不能移除', () => {
     const engineSettings = readFileSync(resolve('src/renderer/src/features/settings/EngineSettingsSection.tsx'), 'utf8')
     const aiSettings = readFileSync(resolve('src/renderer/src/features/settings/AiSettingsSection.tsx'), 'utf8')
     assert.doesNotMatch(engineSettings, /加入本機引擎|onBrowse|onAdd/)
     assert.match(engineSettings, /registry\.installations\.length > 1 &&/)
-    assert.doesNotMatch(aiSettings, /解說偏好|你的棋力|解說語言/)
+    // 程度會影響解說講多細（老師 2026-11-07：要看使用者程度），所以加回來；語言選項仍不提供。
+    assert.match(aiSettings, /解說程度/)
+    assert.doesNotMatch(aiSettings, /解說語言/)
+    assert.match(engineSettings, /useEndgameCloud[\s\S]*?chessdb\.cn/)
   })
 
   await check('不可逆刪除會先明確確認，取消時不會呼叫刪除 handler', () => {

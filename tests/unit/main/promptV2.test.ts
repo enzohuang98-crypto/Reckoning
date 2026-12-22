@@ -38,48 +38,43 @@ if (process.env.UPDATE_SNAPSHOTS === '1' || !existsSync(SNAPSHOT)) {
 assert.deepEqual(outputs, JSON.parse(readFileSync(SNAPSHOT, 'utf8')), 'prompt v2 snapshot changed; review and run with UPDATE_SNAPSHOTS=1')
 
 const move = outputs['move-zh-TW']
-assert.match(move.systemPrompt, /第一句直接回答/)
-assert.match(move.systemPrompt, /不要說成「必然」「唯一」「被迫」/)
+// 老師 2026-11-07 的核心意見：有理由才講，沒有就老實說，不湊數；不用固定段落。
+assert.match(move.systemPrompt, /只講事實表裡已確認的理由/)
+assert.match(move.systemPrompt, /理由只有一個就只講一個，不要湊數/)
+assert.match(move.systemPrompt, /不能當成理由/)
+assert.match(move.systemPrompt, /直接說這步沒有明確的戰術理由/)
+assert.match(move.systemPrompt, /第一行用粗體一句話直接回答/)
+assert.match(move.systemPrompt, /不要加小標題/)
+assert.equal(/\*\*結論\*\*|\*\*這步的問題\*\*|對手怎麼利用|下次怎麼想/.test(move.prompt + move.systemPrompt), false)
+// 棋手看不懂的內部稱呼、分數與子數都不要。
+assert.match(move.systemPrompt, /也不要說「你的線」「首選線」「實戰線」「主線」/)
+assert.match(move.systemPrompt, /不要報分數，不要算雙方各吃了幾個子，不要用子力換算/)
+assert.match(move.systemPrompt, /「必勝」「必和」時就直接這樣說/)
+assert.match(move.systemPrompt, /只有標示「唯一合法著法」的那一步可以說/)
+assert.match(move.systemPrompt, /不要夾雜簡體字/)
 assert.match(move.prompt, /【棋手自己的想法】我想先出馬保護中兵/)
-assert.match(move.prompt, /\*\*結論\*\*/)
-assert.match(move.prompt, /\*\*這步的問題\*\*/)
 assert.equal(/JSON|json/.test(move.prompt + move.systemPrompt), false, 'v2 asks for plain text')
 assert.equal(/score cp/.test(move.prompt), false, 'raw scores never reach the prompt')
-assert.ok(move.prompt.length < 3_500, `prompt stays short: ${move.prompt.length}`)
-// 「對手怎麼利用」指向棋手著法之後的線與對手（紅方走 → 黑方應對），不再只說「主線」。
-assert.match(move.prompt, /\*\*對手怎麼利用\*\*：（沿「棋手著法之後的主線」，寫黑方怎麼應對/)
-assert.match(move.prompt, /不要寫棋手自己的後續著法/)
-assert.equal(move.prompt.includes('沿主線說到具體結果為止'), false)
-assert.match(outputs['move-zh-CN'].prompt, /沿“棋手着法之后的主线”，写黑方怎么应对/)
-assert.match(outputs['move-en'].prompt, /follow the "Line after the player's move": what Black plays in reply/)
-// 沒寫想法時不出現「未提供」（模型會照抄成「棋手未提供想法」）；系統規則禁止提示標籤與自行判斷子力價值。
+assert.ok(move.prompt.length < 1_500, `prompt stays short: ${move.prompt.length}`)
+// 預設就要講實戰差在哪，不用棋手另外問。
+assert.match(move.prompt, /【任務】說明 馬八進七 和首選 炮二平五 差在哪：先說走 馬八進七 的代價，再說 炮二平五 做到了什麼/)
+// 沒寫想法時不出現「未提供」（模型會照抄成「棋手未提供想法」）。
 const noReason = buildPromptV2({ mode: 'move', language: 'zh-TW', userLevel: 'basic', facts, factsText: formatFactsForPrompt(facts) })
-assert.equal(/棋手自己的想法|未提供】|】未提供/.test(noReason.prompt), false)
+assert.equal(/棋手自己的想法|未提供/.test(noReason.prompt), false)
 assert.equal(buildPromptV2({ mode: 'move', language: 'en', userLevel: 'basic', facts, factsText: formatFactsForPrompt(facts, 'en') }).prompt.includes("[Player's own idea]"), false)
-assert.match(move.systemPrompt, /不要提到【事實表】「未提供」等提示裡的標籤/)
-assert.match(move.systemPrompt, /不要用子力換算/)
-// 關鍵著法檢查：系統規則說明它是「如果…」的假設線，標「關鍵」的那一手要先講；沒有檢查時格式不提示。
-assert.match(move.systemPrompt, /關鍵著法檢查/)
-assert.match(move.systemPrompt, /要用「如果…」的語氣/)
-assert.equal(move.prompt.includes('照樣應著'), false)
-assert.match(outputs['move-en'].systemPrompt, /Key move checks/)
-// 不再要求模型說「引擎資料沒有說明」（P3-9 live：事實表其實有寫原因時也照抄這句），改為先從事實表找、找不到就不猜。
-assert.equal(move.systemPrompt.includes('就說引擎資料沒有說明原因'), false)
-assert.match(move.systemPrompt, /不要寫「根據引擎資料」「引擎資料沒有說明」這類套話/)
-assert.match(move.systemPrompt, /能不能吃回」的變化/)
-assert.match(move.systemPrompt, /不要夾雜簡體字/)
-// 棋手要的是下法上的理由，不是分數（實測：回答一直寫「+0.76 兵」「低 0.58 兵」）；沒有吃子／威脅差別時改比兩條線的計畫。
-assert.match(move.systemPrompt, /回答裡不要寫評估或差距的數字/)
-assert.equal(move.systemPrompt.includes('要提就連數字一起寫'), false)
-assert.match(move.systemPrompt, /就比較兩條線的計畫：各自動了哪些子、走到哪裡/)
-assert.match(move.systemPrompt, /只能說線上真的走到的子和位置/)
-assert.match(outputs['move-zh-CN'].systemPrompt, /回答里不要写评估或差距的数字/)
-assert.match(outputs['move-en'].systemPrompt, /compare the plans instead/)
+// 程度真的會改變要求（老師：會下棋的人不必聽「不理會就會被吃」）。
+const levels = (['basic', 'intermediate', 'advanced'] as const).map(
+  (userLevel) => buildPromptV2({ mode: 'move', language: 'zh-TW', userLevel, facts, factsText: '' }).systemPrompt
+)
+assert.equal(new Set(levels).size, 3)
+assert.match(levels[0], /學生剛學棋/)
+assert.match(levels[1], /不必解釋「不理會就會被吃」/)
 assert.match(outputs['move-zh-CN'].systemPrompt, /用简体中文回答/)
 assert.match(outputs['move-en'].systemPrompt, /Answer in English/)
 
 const question = outputs['question-zh-TW']
 assert.match(question.prompt, /只回答這個問題/)
+assert.match(question.prompt, /要講清楚 馬八進七 和 炮二平五 差在哪/)
 assert.equal(question.prompt.includes('舊問題一'), false, 'only the last two Q&A pairs are kept')
 assert.match(question.prompt, /舊問題二/)
 assert.ok(question.prompt.includes(`${'長'.repeat(300)}…`), 'history messages are clipped to 300 chars')
@@ -91,6 +86,14 @@ assert.match(correctPrompt.prompt, /不要硬找缺點/)
 assert.equal(outputs['move-zh-TW'].prompt.includes('不要硬找缺點'), false)
 assert.equal(recentHistory(undefined, 'zh-TW'), '')
 
+// 差不多好的著法：直接說都可以走，不硬找缺點。
+const equalFacts = buildExplanationFacts(analysis, { ...openingComparison(analysis), scoreDifference: 0.1, mistakeLevel: 'acceptable_or_tiny_inaccuracy' })
+assert.equal(equalFacts.compared[0].equal, true)
+assert.match(
+  buildPromptV2({ mode: 'move', language: 'zh-TW', userLevel: 'basic', facts: equalFacts, factsText: '' }).prompt,
+  /差不多好：直接說都可以走[^\n]*不要硬找缺點/
+)
+
 // 沒附棋手著法時，不能拿候選著法當成「你走的那步」（實測：猜著選了著法卻沒提交）。
 assert.equal(question.prompt.includes('【注意】'), false, 'a question with the player move attached has no no-move note')
 const noMoveFacts = buildExplanationFacts(openingAnalysis({ userMove: undefined, displayUserMove: undefined }))
@@ -100,10 +103,16 @@ const noMoveQuestion = buildPromptV2({
   factsText: formatFactsForPrompt(noMoveFacts), question: '我的走法為什麼比正著差？'
 })
 assert.match(noMoveQuestion.prompt, /【注意】這次提問沒有附上棋手自己走的著法/)
-assert.match(noMoveQuestion.prompt, /不要猜是哪一步，也不要拿候選著法代替/)
+assert.match(noMoveQuestion.prompt, /不要猜是哪一步，也不要拿其他著法代替/)
 assert.match(
   buildPromptV2({ mode: 'question', language: 'en', userLevel: 'basic', facts: noMoveFacts, factsText: formatFactsForPrompt(noMoveFacts, 'en'), question: 'Why is my move worse?' }).prompt,
   /Do not guess which move they meant/
+)
+
+// 問題自己寫了著法（例如「為什麼要走炮二平五」）就不是「這步」，不需要這個提醒。
+assert.equal(
+  buildPromptV2({ mode: 'question', language: 'zh-TW', userLevel: 'basic', facts: noMoveFacts, factsText: '', question: '為什麼要走炮二平五？' }).prompt.includes('【注意】'),
+  false
 )
 
 // 術語只附問題裡真的出現的；無關的兵卒術語不會因為提到「兵」就塞進來。

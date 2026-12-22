@@ -15,6 +15,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { applyEndgameCloud, EndgameCloudService } from '../../src/main/engine/EndgameCloudService'
 import { PikafishAdapter } from '../../src/main/engine/PikafishAdapter'
 import { OpenRouterProvider } from '../../src/main/ai/providers/OpenRouterProvider'
 import { trustSystemCertificates } from '../../src/main/security/SystemCertificates'
@@ -102,11 +103,15 @@ async function main(): Promise<void> {
   const wanted = new Set((argValue(argv, '--cases') ?? '').split(',').filter(Boolean))
   const cases = loadTeacherCases().filter((item) => wanted.size === 0 || wanted.has(item.id))
   const sections: string[] = []
+  const endgameCloud = new EndgameCloudService()
   for (const teacherCase of cases) {
-    const analysis = await adapter.analyzePosition(
+    // 和 App 的 engineAnalysisHandlers 相同：引擎分析後，殘局再套用雲庫結果。
+    const engineResult = await adapter.analyzePosition(
       { positionFen: teacherCase.fen, ...(teacherCase.userMove ? { userMove: teacherCase.userMove } : {}) },
       ANALYSIS_CONFIG
     )
+    const cloud = await endgameCloud.lookup(teacherCase.fen)
+    const analysis = cloud ? applyEndgameCloud(engineResult, cloud) : engineResult
     const fixture: LiveCase = {
       id: teacherCase.id,
       mode: teacherCase.mode,

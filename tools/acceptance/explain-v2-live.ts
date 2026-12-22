@@ -153,7 +153,8 @@ export async function runLiveCase(
       analysisId: `live-${fixture.id}`,
       provider: deps.providerId ?? 'openrouter',
       model,
-      userLevel: 'basic',
+      // App 的預設程度；老師評測時用的就是預設值。
+      userLevel: 'intermediate',
       explanationStyle: 'long_analytical',
       language: fixture.language,
       ...(fixture.question ? { followUpQuestion: fixture.question } : {}),

@@ -28,7 +28,7 @@ import {
   type EngineCandidateMove,
   type EngineProtocol,
   type EngineScore,
-  type IdeaProbes,
+  type ProbedLine,
   type UserMoveEvaluationSource
 } from '@shared/types/EngineAnalysis'
 import type {
@@ -38,12 +38,12 @@ import type {
 import { parseFen } from '@shared/logic/board/fen'
 import { formatCentipawnDisplay } from '@shared/logic/analysis/EngineScoreDisplay'
 import { applyUciMove, legalMoveCheck } from '@shared/logic/board/moves'
-import { completeIdeaProbe, planIdeaProbes } from '@shared/logic/analysis/ideaProbes'
+import { toProbedLine, type ProbeRequest } from '@shared/logic/analysis/reasonProbes'
 import {
   formatChineseMove,
   formatChineseVariation
 } from '@shared/logic/board/ChineseNotation'
-import { START_FEN } from '@shared/types/BoardState'
+import { START_FEN, type PieceColor } from '@shared/types/BoardState'
 import {
   MultiPvAccumulator,
   parseBestMove,
@@ -118,6 +118,20 @@ function isDevelopmentRuntime(): boolean {
     process.env.NODE_ENV === 'development' ||
     typeof process.env.ELECTRON_RENDERER_URL === 'string'
   )
+}
+
+/** 輪走方已無著法（引擎回 bestmove (none) 而沒有分數）：等同 score mate 0。 */
+function noMovesScore(): EngineScore {
+  return {
+    type: 'mate',
+    mateIn: 0,
+    comparableValue: -MATE_SCORE,
+    raw: 'bestmove (none)',
+    displayText: '已被將死',
+    isTerminalMate: true,
+    wasInverted: false,
+    source: 'separate_engine_call'
+  }
 }
 
 /**
@@ -930,22 +944,10 @@ export class PikafishAdapter {
             userMovePrincipalVariation
           )
           // 取對手視角最佳分數後反轉；無任何分數但搜尋正常結束
-          //（bestmove (none)/nobestmove）= 對方已無著法 = userMove 將死對方
+          //（bestmove (none)/nobestmove）= 對方已無著法 = userMove 將死對方；
+          // invertEngineScore 會轉為「殺棋（終局）」
           const opponentScore =
-            second.topScore ??
-            (second.bestMoveUci === null
-              ? // 等同 score mate 0（對方視角已被將死）；invertEngineScore 轉為「殺棋（終局）」
-                ({
-                  type: 'mate',
-                  mateIn: 0,
-                  comparableValue: -MATE_SCORE,
-                  raw: 'bestmove (none)',
-                  displayText: '已被將死',
-                  isTerminalMate: true,
-                  wasInverted: false,
-                  source: 'separate_engine_call'
-                } satisfies EngineScore)
-              : null)
+            second.topScore ?? (second.bestMoveUci === null ? noMovesScore() : null)
           if (opponentScore !== null) {
             scoreAfterUserMove = invertEngineScore(opponentScore)
             userMoveEvaluationSource = 'separate_engine_call'
@@ -998,44 +1000,38 @@ export class PikafishAdapter {
     }
   }
 
-  /* ---------- 關鍵著法檢查（解說前另外問引擎的「如果…」） ---------- */
+  /* ---------- 理由驗證的單一探測（解說前另外問引擎） ---------- */
 
   /**
-   * 對手的威脅、照樣應著、首選的威脅：各搜尋一次，同時進行、彼此獨立（見 ideaProbes.ts）。
-   * 盡力而為：單一檢查失敗或接不出續著就略過；取消時整個以 AbortError 結束。
-   * 假設線只取著法、不取分數，所以沒有視角反轉的問題。
+   * 從 startFen 走完 prefix 之後搜尋一次，回傳引擎續著與評分。
+   * 評分一律換成 perspective（解說局面輪走方）的視角：探測會從不同的一方起手，
+   * 只有在這裡統一視角（設計原則 §6），上層才能把不同探測直接相減。
    */
-  async probeIdeas(
-    input: {
-      positionFen: string
-      bestMove: string
-      bestLine?: readonly string[]
-      userLine?: readonly string[]
-    },
+  async evaluateLine(
+    request: ProbeRequest,
+    perspective: PieceColor,
     options: { movetimeMs: number; signal?: AbortSignal }
-  ): Promise<IdeaProbes> {
+  ): Promise<ProbedLine | null> {
     const enginePath = this.resolveEnginePath()
-    if (!enginePath) return {}
-    const settled = await Promise.allSettled(
-      planIdeaProbes(input).map(async (probe) => {
-        const result = await this.searchPosition({
-          enginePath,
-          fen: probe.startFen,
-          movesUci: probe.prefix,
-          movetimeMs: options.movetimeMs,
-          multiPv: 1,
-          scoreSource: 'candidate_move',
-          signal: options.signal
-        })
-        const line = completeIdeaProbe(probe, result.candidateMoves[0]?.principalVariation ?? [])
-        return { kind: probe.kind, line }
-      })
+    const parsed = parseFen(request.startFen)
+    if (!enginePath || !parsed.valid) return null
+    const result = await this.searchPosition({
+      enginePath,
+      fen: request.startFen,
+      movesUci: request.prefix,
+      movetimeMs: options.movetimeMs,
+      multiPv: 1,
+      scoreSource: 'separate_engine_call',
+      signal: options.signal
+    })
+    const start = parsed.board.sideToMove
+    const mover = request.prefix.length % 2 === 0 ? start : start === 'red' ? 'black' : 'red'
+    const score = result.topScore ?? (result.bestMoveUci === null ? noMovesScore() : null)
+    const oriented = score && mover !== perspective ? invertEngineScore(score) : score
+    return toProbedLine(
+      request,
+      result.candidateMoves[0]?.principalVariation ?? [],
+      oriented?.comparableValue ?? null
     )
-    if (options.signal?.aborted) throw abortError()
-    const probes: IdeaProbes = {}
-    for (const item of settled) {
-      if (item.status === 'fulfilled' && item.value.line) probes[item.value.kind] = item.value.line
-    }
-    return probes
   }
 }

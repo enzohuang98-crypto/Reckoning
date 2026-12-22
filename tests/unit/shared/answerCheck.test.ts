@@ -24,7 +24,7 @@ const tradeFacts = buildExplanationFacts(
 )
 
 const GOOD_MOVE =
-  '**結論**：馬八進七比炮二平五慢一步，沒有立刻對中卒施壓。\n**這步的問題**：炮二平五走後可以吃黑卒，而馬八進七沒有這個威脅。\n**首選想做什麼**：炮二平五讓炮進入中路。\n**對手怎麼利用**：黑方馬8進7後中卒有保護。\n**下次怎麼想**：先看有沒有能立刻施壓的著法。'
+  '**馬八進七可以走，只是比炮二平五慢一步：炮二平五先佔中路，直接對著黑方中卒。**\n- 馬八進七之後黑方馬8進7，紅方再走炮二平五時，中卒已經有馬看著。'
 
 function check(text: string, extra: Partial<AnswerCheckInput> = {}) {
   return checkAnswer({ text, mode: 'move', language: 'zh-TW', facts, ...extra })
@@ -71,10 +71,8 @@ assert.ok(codes('炮二平五吃掉中卒。', { mode: 'question' }).includes('H
 assert.ok(!codes('炮二平五沒有吃子，但威脅中卒。', { mode: 'question' }).includes('H5'))
 assert.ok(!codes('炮二平五，接著黑方吃不到東西。', { mode: 'question' }).includes('H5'), 'window stops at the clause break')
 assert.ok(!codes('炮二進七吃馬，車9平8吃回炮。', { mode: 'question', facts: tradeFacts }).includes('H5'), 'real captures pass')
-// H6 一鍵解說缺段落
-assert.ok(codes('馬八進七比炮二平五慢一步，因為沒有立刻威脅中卒。').includes('H6'))
-assert.ok(!codes('**結論**：炮二平五就是首選。**這步好在哪**：炮進入中路。').includes('H6'))
-assert.ok(!codes('馬八進七比炮二平五慢，沒有威脅中卒。', { mode: 'question' }).includes('H6'))
+// 不再要求固定段落：只有一個理由就只講一句，不算缺段落（固定段落會逼模型湊理由）。
+assert.deepEqual(codes('**炮二平五先佔中路，直接對著黑方中卒。**'), [])
 // H7 輪走方
 assert.ok(codes('目前輪到黑方走，炮二平五不是重點。', { mode: 'question' }).includes('H7'))
 assert.ok(!codes('炮二平五之後輪到黑方應對，馬8進7保護中卒。', { mode: 'question' }).includes('H7'), 'narrated turns are not checked')
@@ -85,5 +83,19 @@ const soft = check(`${GOOD_MOVE}因為分數較高所以炮二平五必然更好
 assert.deepEqual(soft.hardErrors, [])
 assert.deepEqual(soft.softWarnings.map((warning) => warning.code).sort(), ['S1', 'S3', 'S4'])
 assert.ok(check('炮二平五先佔中路。'.repeat(60), { mode: 'question' }).softWarnings.some((warning) => warning.code === 'S2'))
+// S5：棋手看不懂的內部稱呼與報子數（老師：「你的線」看不懂、子數比較是廢話）。
+const jargon = (text: string): boolean =>
+  check(text, { mode: 'question' }).softWarnings.some((warning) => warning.code === 'S5')
+for (const text of [
+  '你的線在第三手馬八進七之後落後。',
+  '首選線先走炮二平五佔中路。',
+  '主線裡炮二平五之後黑方馬8進7。',
+  '炮二平五之後雙方各吃 1 子，子數相同。',
+  '炮二平五之後紅方多吃兩個子。'
+]) {
+  assert.ok(jargon(text), text)
+}
+assert.equal(jargon(GOOD_MOVE), false)
+assert.equal(jargon('炮二平五之後要吃黑方中卒，還可以多走一步。'), false)
 assert.equal(START_FEN.length > 0, true)
 console.log('answerCheck tests passed')

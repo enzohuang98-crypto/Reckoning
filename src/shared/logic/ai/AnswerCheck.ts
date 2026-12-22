@@ -2,7 +2,8 @@
  * v2 回答的客觀檢查（AnswerCheck，純函式）。
  *
  * 只擋「可以客觀判定的硬錯」：太短、被截斷、外洩內部格式、提到不存在的著法、
- * 吃子／將軍與重播事實矛盾、一鍵解說缺必要段落、輪走方說錯。有硬錯才觸發一次自動修正。
+ * 吃子／將軍與重播事實矛盾、輪走方說錯。有硬錯才觸發一次自動修正。
+ * （H6「缺必要段落」已移除：固定段落會逼模型在沒有理由時湊理由；代號保留不重用。）
  * 策略性敘述無法機器驗證，只記軟警告，不擋答案——避免 PR #76 那種驗證器軍備競賽。
  */
 
@@ -17,8 +18,8 @@ import { scoreUsedAsReason, VAGUE_PHRASES } from './ExplanationQualityScorer'
 
 export type AnswerCheckMode = 'move' | 'position' | 'question'
 
-export type HardErrorCode = 'H1' | 'H2' | 'H3' | 'H4' | 'H5' | 'H6' | 'H7' | 'H8'
-export type SoftWarningCode = 'S1' | 'S2' | 'S3' | 'S4'
+export type HardErrorCode = 'H1' | 'H2' | 'H3' | 'H4' | 'H5' | 'H7' | 'H8'
+export type SoftWarningCode = 'S1' | 'S2' | 'S3' | 'S4' | 'S5'
 
 export interface AnswerIssue<Code extends string> {
   code: Code
@@ -43,9 +44,9 @@ export interface AnswerCheckResult {
 
 export const MIN_ANSWER_CHARS = 15
 export const SOFT_MAX_CHARS: Record<AnswerCheckMode, number> = {
-  move: 900,
-  position: 700,
-  question: 450
+  move: 450,
+  position: 400,
+  question: 400
 }
 
 const PIECE_CHARS = '車车俥馬马傌炮砲包相象仕士帥帅將将兵卒'
@@ -97,13 +98,9 @@ const CAPTURE_PATTERN = /吃|captur/i
 const CHECK_PATTERN = /將軍|将军|\bcheck/i
 const CLAUSE_BREAK = /[，。；,.;！？!?\n]/
 
-const MOVE_HEADINGS = {
-  conclusion: ['結論', '结论', 'Conclusion'],
-  assessment: [
-    '這步的問題', '这步的问题', 'What is wrong with this move',
-    '這步好在哪', '这步好在哪', 'What this move does well'
-  ]
-}
+/** 棋手看不懂的內部稱呼（老師 2026-11-07：「你的線」看不懂），以及報子數。 */
+const INTERNAL_TERMS = /你的線|你的线|首選線|首选线|實戰線|实战线|棋手線|棋手线|主線|主线|\b(?:best|main|player's|your) line\b/i
+const PIECE_COUNT_TALK = /(?:多|各|少)吃(?:了)?\s*[一二兩两三四五六1-9]\s*(?:個)?(?:个)?子|子數相同|子数相同/
 
 function issue<Code extends string>(code: Code, message: string): AnswerIssue<Code> {
   return { code, message }
@@ -214,16 +211,6 @@ export function checkAnswer(input: AnswerCheckInput): AnswerCheckResult {
     hardErrors.push(issue('H5', `${[...new Set(contradictions)].join('；')}。`))
   }
 
-  if (input.mode === 'move') {
-    const hasConclusion = MOVE_HEADINGS.conclusion.some((heading) => text.includes(heading))
-    const hasAssessment = MOVE_HEADINGS.assessment.some((heading) => text.includes(heading))
-    if (!hasConclusion || !hasAssessment) {
-      hardErrors.push(
-        issue('H6', '缺少必要段落：必須有「結論」與「這步的問題」（或走對時的「這步好在哪」）。')
-      )
-    }
-  }
-
   // 只抓「現在／目前輪到某方」這類描述目前局面的句子；主線敘述中的「之後輪到黑方」不算。
   const wrongColor = input.facts.sideToMove === 'red' ? '黑' : '(?:紅|红)'
   const wrongColorEn = input.facts.sideToMove === 'red' ? 'black' : 'red'
@@ -240,7 +227,7 @@ export function checkAnswer(input: AnswerCheckInput): AnswerCheckResult {
   const forced = forcedMovesWithoutFact(text, input.facts)
   if (forced.length > 0) {
     hardErrors.push(
-      issue('H8', `「${forced.join('」「')}」在事實表中不是唯一合法著法，不能說成被迫、只能或唯一；請改說這是引擎主線的著法。`)
+      issue('H8', `「${forced.join('」「')}」在事實表中不是唯一合法著法，不能說成被迫、只能或唯一；請改說這是較好的應法。`)
     )
   }
 
@@ -253,6 +240,9 @@ export function checkAnswer(input: AnswerCheckInput): AnswerCheckResult {
   }
   if (VAGUE_PHRASES.some((phrase) => text.includes(phrase))) {
     softWarnings.push(issue('S4', '含空泛用語。'))
+  }
+  if (INTERNAL_TERMS.test(text) || PIECE_COUNT_TALK.test(text)) {
+    softWarnings.push(issue('S5', '用了內部稱呼（你的線、首選線、主線）或報子數。'))
   }
   return { hardErrors, softWarnings }
 }

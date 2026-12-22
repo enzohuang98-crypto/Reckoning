@@ -107,6 +107,8 @@ export interface AnalyzePositionStartPayload {
   positionFen: string
   userMove?: string
   analysisConfig: AnalysisConfig
+  /** 殘局時是否查雲庫（一般設定 useEndgameCloud）；未提供視為不查。 */
+  useEndgameCloud?: boolean
 }
 
 export interface EngineAnalysisResultPayload {

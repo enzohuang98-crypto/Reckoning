@@ -1,16 +1,16 @@
 /**
  * Prompt v2（純文字、system＋user）。
  *
- * 原則：程式先算好事實（ExplanationFacts），模型只負責用白話講；
- * 第一句直接回答、不湊字、不寫座標、分數不當理由、主線不說成必然。
- * 輸出是一般文字，不再要求 JSON（嚴格格式會傷害推理，也讓免費模型常常截斷）。
+ * 原則：程式已經用引擎逐條驗證過理由（verifiedReasons），模型只負責把它們講成人話——
+ * 有幾條就講幾條，沒有就老實說沒有；不補理由、不報分數、不算子數。
+ * 舊版要求固定小標題與「每段 1–4 句」，等於逼模型在沒有理由時湊理由（老師 2026-11-07 評測），所以一律取消。
  */
 
 import type { ConversationMessage } from '@shared/types/AppData'
 import type { ExplanationLanguage } from '@shared/types/AIExplanationTypes'
 import type { UserLevel } from '@shared/types/Settings'
 import type { ExplanationFacts } from '@shared/logic/analysis/ExplanationFacts'
-import { MISTAKE_LEVEL_LABELS } from '@shared/types/MoveComparisonResult'
+import { extractMentionedMoves } from '@shared/logic/ai/AnswerCheck'
 import { selectXiangqiKnowledge } from '@shared/logic/ai/xiangqiKnowledge'
 
 export type ExplainMode = 'move' | 'position' | 'question'
@@ -36,59 +36,22 @@ export const MAX_HISTORY_PAIRS = 2
 export const MAX_HISTORY_CHARS = 300
 export const MAX_KNOWLEDGE_ENTRIES = 5
 
-/** 小標題：AnswerCheck 也用它們確認一鍵解說的必要段落。 */
-export const MOVE_HEADINGS: Record<
-  ExplanationLanguage,
-  {
-    conclusion: string
-    problem: string
-    good: string
-    bestPlan: string
-    opponent: string
-    nextTime: string
-  }
-> = {
-  'zh-TW': {
-    conclusion: '結論',
-    problem: '這步的問題',
-    good: '這步好在哪',
-    bestPlan: '首選想做什麼',
-    opponent: '對手怎麼利用',
-    nextTime: '下次怎麼想'
-  },
-  'zh-CN': {
-    conclusion: '结论',
-    problem: '这步的问题',
-    good: '这步好在哪',
-    bestPlan: '首选想做什么',
-    opponent: '对手怎么利用',
-    nextTime: '下次怎么想'
-  },
-  en: {
-    conclusion: 'Conclusion',
-    problem: 'What is wrong with this move',
-    good: 'What this move does well',
-    bestPlan: 'What the best move aims for',
-    opponent: 'How the opponent exploits it',
-    nextTime: 'How to think next time'
-  }
-}
-
 const LEVEL_TEXT: Record<ExplanationLanguage, Record<UserLevel, string>> = {
   'zh-TW': {
-    basic: '初學者也聽得懂',
-    intermediate: '有基礎的棋手聽得懂',
-    advanced: '進階棋手可直接使用術語'
+    basic: '學生剛學棋：說清楚是哪個子吃哪個子、為什麼，用到術語時補一句白話。',
+    intermediate: '學生會下棋、看得懂記譜：不必解釋「不理會就會被吃」「吃了會被吃回」這種一看就知道的事，也不必解釋常見術語。',
+    advanced: '學生棋力高：直接用術語，只講關鍵著法與結論。'
   },
   'zh-CN': {
-    basic: '初学者也听得懂',
-    intermediate: '有基础的棋手听得懂',
-    advanced: '进阶棋手可直接使用术语'
+    basic: '学生刚学棋：说清楚是哪个子吃哪个子、为什么，用到术语时补一句白话。',
+    intermediate: '学生会下棋、看得懂记谱：不必解释“不理会就会被吃”“吃了会被吃回”这种一看就知道的事，也不必解释常见术语。',
+    advanced: '学生棋力高：直接用术语，只讲关键着法与结论。'
   },
   en: {
-    basic: 'a beginner can follow',
-    intermediate: 'a club player can follow',
-    advanced: 'an advanced player expects, using standard terms'
+    basic: 'The student is a beginner: say which piece captures which and why, and explain any term in plain words.',
+    intermediate:
+      'The student plays regularly and reads notation: do not explain the obvious ("if ignored it gets captured") or common terms.',
+    advanced: 'The student is strong: use standard terms and give only the key moves and the verdict.'
   }
 }
 
@@ -130,232 +93,182 @@ function systemPrompt(language: ExplanationLanguage, userLevel: UserLevel): stri
   const level = LEVEL_TEXT[language][userLevel]
   if (language === 'en') {
     return [
-      'You are a xiangqi (Chinese chess) coach. You turn the local engine (Pikafish) analysis into explanations a player can understand.',
+      'You are a xiangqi (Chinese chess) teacher answering a student. The local engine has already judged the position; every item under "Verified reasons" in the [Facts] was checked with the engine by the program.',
       'Rules:',
-      '1. Answer the question in the first sentence, then give the reasons. No preamble, no restating the question, no filler.',
-      '2. Use only the moves, captures, checks and line order in the [Facts]. If something is not in the facts, say "the engine data does not show this" instead of guessing.',
-      '3. Write moves exactly as in the facts (e.g. 炮二平五, 馬8進7). Never write coordinates such as h2e2.',
-      '4. Do not write eval or gap numbers in the answer (such as +0.76 pawns or 0.58 pawns lower) unless the player asks for the score; describe the size of a gap with the level given in [Gap] (for example "small inaccuracy"). A score is never a reason.',
-      '5. The main line is one strong continuation the engine found; never call it forced, inevitable or the only move, except for a move the facts mark as "the only legal move".',
-      `6. Explain so that ${level}; when you use a term, add one plain sentence explaining it.`,
-      '7. Protection, piece values and the cause of a score gap may only be stated when the facts say so. Do not explain a gap by counting material (e.g. "a horse is worth more than a cannon"). When the listed captures show an equal piece count, do not call it winning or losing material. If the capture total disagrees with the eval (for example the exchange is not over), trust the eval. Look for the cause of a gap in the facts first, especially a change in which pieces can be recaptured between the two lines. If the lines differ in no capture or threat, compare the plans instead: which pieces each line moves and where they go (for example "push the pawn first, then bring the cannon back and over to the 3rd file"), what the engine is aiming to do and what the player\'s move leaves undone. Only describe pieces and squares the lines actually reach; state a purpose only when a threat or capture in the facts shows it. If the facts include "Key move checks", those are extra "what if" lines the program asked the engine (the opponent\'s threat, the opponent playing the same reply, the threat of the best move); they are not the main line. The move marked KEY is usually the most important reason in this position: use it first when explaining the gap or what the best move achieves (for example "if the opponent still plays that reply, you get this move with tempo" or "the opponent threatens to capture with that move"), always phrased as "if…", never as what will happen.',
-      '8. Never mention prompt labels such as "[Facts]" or "not given", and do not write filler such as "according to the engine data" or "the engine data does not explain"; talk about the position directly.',
-      '9. Answer in English.'
+      '1. Give only the verified reasons and the comparison in the facts. Never add reasons, threats, tactics or benefits of your own. If there is one reason, give one; do not pad. "What follows" may only be used to describe how play continues, never as a reason.',
+      '2. If there are no verified reasons, say plainly that the move has no concrete tactical point, and then describe how play continues. Do not make one up.',
+      '3. First line: one bold sentence that answers the question directly and names the most important reason. Then one "- " bullet for each remaining reason or cost; do not repeat the first line; no bullets if nothing is left. No headings, no preamble, no closing advice.',
+      '4. Refer to moves by the move itself, written exactly as in the facts (e.g. 炮二平五, 馬8進7). Never write coordinates, and never say "your line", "the best line" or "the main line".',
+      '5. No scores, no counting how many pieces each side captured, no piece-value arithmetic.',
+      '6. When the standing says a side wins by force or the position is a draw, say exactly that; do not water it down to "better".',
+      '7. Say "forced" or "only move" only for a move marked "the only legal move".',
+      `8. ${level}`,
+      '9. Do not mention the facts, their labels or "according to the engine data"; talk about the position. Answer in English.'
     ].join('\n')
   }
-  const simplified = language === 'zh-CN'
-  const lines = simplified
-    ? [
-        '你是中国象棋教练，负责把本机引擎（皮卡鱼）的分析结果，翻译成棋手看得懂的说明。',
-        '规则：',
-        '1. 第一句直接回答问题，再补充理由；不写开场白、不重复题目、不说空话。',
-        '2. 只能使用【事实表】中的着法、吃子、将军与主线顺序；事实表没有的内容，就说“引擎数据没有显示”，不要猜。',
-        '3. 着法照事实表原样写（例如“炮二平五”“馬8進7”），不要写坐标（例如 h2e2）。',
-        '4. 回答里不要写评估或差距的数字（例如 +0.76 兵、低 0.58 兵），除非棋手问的就是分数；差距大小用【差距】给的等级说（例如“小失误”），分数也不能当成理由。',
-        '5. 主线是引擎认为最好的一种走法，不要说成“必然”“唯一”“被迫”；只有事实表标示“唯一合法着法”的那一步可以这样说。',
-        `6. 用${level}的方式解释；用到术语时用一句白话补充。`,
-        '7. 保护关系、子力价值、差距的原因，只有事实表写到才能说；不要用子力换算（例如“马比炮值钱”）解释分数差距。吃子合计子数相同时，不要说成得子或亏子；吃子合计和评估不一致时（例如交换尚未结束）以评估为准。差距的原因先从事实表找，特别是两线之间哪些子“能不能吃回”的变化。两条线没有吃子或威胁上的差别时，就比较两条线的计划：各自动了哪些子、走到哪里（例如先挺兵、再把炮退回转到三路），说明引擎想怎么下、棋手的着法少做了什么；只能说线上真的走到的子和位置，子的目的只有事实表的威胁或吃子写到才能说。事实表有“关键着法检查”时，那是程序另外问引擎的“如果…”（对手的威胁、对手照样应着、首选的威胁），不是引擎主线；标“关键”的那一手通常就是这局最该点名的理由。说明差距或首选的好处时先用它讲清楚，例如“对手如果照样走那一手，我方就有这一手的先手”或“对手的威胁是那一手吃子”，要用“如果…”的语气，不要说成主线一定会这样走。',
-        '8. 不要提到【事实表】“未提供”等提示里的标签，也不要写“根据引擎数据”“引擎数据没有说明”这类套话，直接讲棋。',
-        '9. 用简体中文回答，不要夹杂繁体或其他语言。'
-      ]
-    : [
-        '你是中國象棋教練，負責把本機引擎（皮卡魚）的分析結果，翻譯成棋手看得懂的說明。',
-        '規則：',
-        '1. 第一句直接回答問題，再補充理由；不寫開場白、不重複題目、不說空話。',
-        '2. 只能使用【事實表】中的著法、吃子、將軍與主線順序；事實表沒有的內容，就說「引擎資料沒有顯示」，不要猜。',
-        '3. 著法照事實表原樣寫（例如「炮二平五」「馬8進7」），不要寫座標（例如 h2e2）。',
-        '4. 回答裡不要寫評估或差距的數字（例如 +0.76 兵、低 0.58 兵），除非棋手問的就是分數；差距大小用【差距】給的等級說（例如「小失誤」），分數也不能當成理由。',
-        '5. 主線是引擎認為最好的一種走法，不要說成「必然」「唯一」「被迫」；只有事實表標示「唯一合法著法」的那一步可以這樣說。',
-        `6. 用${level}的方式解釋；用到術語時用一句白話補充。`,
-        '7. 保護關係、子力價值、差距的原因，只有事實表寫到才能說；不要用子力換算（例如「馬比炮值錢」）解釋分數差距。吃子合計子數相同時，不要說成得子或虧子；吃子合計和評估不一致時（例如交換尚未結束）以評估為準。差距的原因先從事實表找，特別是兩線之間哪些子「能不能吃回」的變化。兩條線沒有吃子或威脅上的差別時，就比較兩條線的計畫：各自動了哪些子、走到哪裡（例如先挺兵、再把炮退回轉到三路），說明引擎想怎麼下、棋手的著法少做了什麼；只能說線上真的走到的子和位置，子的目的只有事實表的威脅或吃子寫到才能說。事實表有「關鍵著法檢查」時，那是程式另外問引擎的「如果…」（對手的威脅、對手照樣應著、首選的威脅），不是引擎主線；標「關鍵」的那一手通常就是這局最該點名的理由。說明差距或首選的好處時先用它講清楚，例如「對手如果照樣走那一手，我方就有這一手的先手」或「對手的威脅是那一手吃子」，要用「如果…」的語氣，不要說成主線一定會這樣走。',
-        '8. 不要提到【事實表】「未提供」等提示裡的標籤，也不要寫「根據引擎資料」「引擎資料沒有說明」這類套話，直接講棋。',
-        '9. 用繁體中文回答，不要夾雜簡體字。'
-      ]
-  return lines.join('\n')
-}
-
-function gapText(facts: ExplanationFacts, language: ExplanationLanguage): string {
-  const level = facts.mistakeLevel
-    ? language === 'en'
-      ? facts.mistakeLevel.replace(/_/g, ' ')
-      : MISTAKE_LEVEL_LABELS[facts.mistakeLevel]
-    : language === 'en'
-      ? 'unknown'
-      : '無法判定'
-  const pawns =
-    facts.scoreGapPawns === undefined
-      ? ''
-      : language === 'en'
-        ? ` (about ${facts.scoreGapPawns} pawns)`
-        : `（約 ${facts.scoreGapPawns} 兵）`
-  return `${level}${pawns}`
-}
-
-function sideText(facts: ExplanationFacts, language: ExplanationLanguage): string {
-  if (language === 'en') return facts.sideToMove === 'red' ? 'Red' : 'Black'
-  if (language === 'zh-CN') return facts.sideToMove === 'red' ? '红方' : '黑方'
-  return facts.sideToMove === 'red' ? '紅方' : '黑方'
-}
-
-function otherSideText(facts: ExplanationFacts, language: ExplanationLanguage): string {
-  const opponentIsRed = facts.sideToMove !== 'red'
-  if (language === 'en') return opponentIsRed ? 'Red' : 'Black'
-  if (language === 'zh-CN') return opponentIsRed ? '红方' : '黑方'
-  return opponentIsRed ? '紅方' : '黑方'
-}
-
-function moveUserPrompt(input: PromptV2Input): string {
-  const { facts, language } = input
-  const headings = MOVE_HEADINGS[language]
-  const userMove = facts.userMove?.move ?? ''
-  const reason = input.userMoveReason?.trim()
-  // 「對手怎麼利用」要沿棋手著法之後的線寫對手的應著；只說「主線」時模型常改寫成首選線上自己的後續。
-  const opponentSide = otherSideText(facts, language)
-  const smallGap =
-    facts.userIsBest ||
-    facts.mistakeLevel === 'acceptable_or_tiny_inaccuracy'
-  // 只有事實表真的有關鍵著法檢查時才提示，沒有時不讓模型去找不存在的段落。
-  const hasIdeas = (facts.ideas?.length ?? 0) > 0
-  if (language === 'en') {
-    return [
-      "[Task] Explain the difference between the player's move and the engine's best move.",
-      `[Player's move] ${userMove}　[Engine best move] ${facts.bestMove.move}　[Gap] ${gapText(facts, language)}`,
-      ...(reason ? [`[Player's own idea] ${reason}`] : []),
-      '[Facts]',
-      input.factsText,
-      '[Format] Use these headings, 1–4 sentences each, as short as possible; at most 550 words in total:',
-      `**${headings.conclusion}**:`,
-      `**${headings.problem}**: (if the player stated an idea, say directly whether it works in the line)`,
-      hasIdeas
-        ? `**${headings.bestPlan}**: (if the Key move checks include "Same reply" or "Threat of the best move", use the KEY move to show why the best move order works)`
-        : `**${headings.bestPlan}**:`,
-      `**${headings.opponent}**: (follow the "Line after the player's move": what ${opponentSide} plays in reply and the concrete result. Do not describe the player's own follow-up moves. If ${opponentSide} has no good reply, say so.)`,
-      `**${headings.nextTime}**: (one thinking step the player can repeat)`,
-      ...(smallGap
-        ? [`The player's move is the best move or the gap is small: replace "${headings.problem}" with "${headings.good}", do not invent faults, and you may omit "${headings.opponent}".`]
-        : [])
-    ].join('\n')
-  }
-  const cn = language === 'zh-CN'
-  return [
-    cn ? '【任务】说明棋手刚才的着法和引擎首选的差别。' : '【任務】說明棋手剛才的著法和引擎首選的差別。',
-    `${cn ? '【棋手的着法】' : '【棋手的著法】'}${userMove}　${cn ? '【引擎首选】' : '【引擎首選】'}${facts.bestMove.move}　【差距】${gapText(facts, language)}`,
-    ...(reason ? [`【棋手自己的想法】${reason}`] : []),
-    cn ? '【事实表】' : '【事實表】',
-    input.factsText,
-    cn
-      ? '【输出格式】使用下列小标题，每段 1–4 句，能少就少；全篇不超过 900 字：'
-      : '【輸出格式】使用下列小標題，每段 1–4 句，能少就少；全篇不超過 900 字：',
-    `**${headings.conclusion}**：`,
-    cn
-      ? `**${headings.problem}**：（若棋手有写想法，直接说明这个想法在主线中成不成立）`
-      : `**${headings.problem}**：（若棋手有寫想法，直接說明這個想法在主線中成不成立）`,
-    !hasIdeas
-      ? `**${headings.bestPlan}**：`
-      : cn
-        ? `**${headings.bestPlan}**：（关键着法检查有“照样应着”或“首选的威胁”时，用标“关键”的那一手说明首选的走法顺序好在哪）`
-        : `**${headings.bestPlan}**：（關鍵著法檢查有「照樣應著」或「首選的威脅」時，用標「關鍵」的那一手說明首選的走法順序好在哪）`,
-    cn
-      ? `**${headings.opponent}**：（沿“棋手着法之后的主线”，写${opponentSide}怎么应对、具体结果是什么；不要写棋手自己的后续着法。${opponentSide}没有好的反击就直接说明）`
-      : `**${headings.opponent}**：（沿「棋手著法之後的主線」，寫${opponentSide}怎麼應對、具體結果是什麼；不要寫棋手自己的後續著法。${opponentSide}沒有好的反擊就直接說明）`,
-    cn
-      ? `**${headings.nextTime}**：（一句可以照做的思考步骤）`
-      : `**${headings.nextTime}**：（一句可以照做的思考步驟）`,
-    ...(smallGap
+  return (
+    language === 'zh-CN'
       ? [
-          cn
-            ? `棋手的着法就是首选或差距很小：把“${headings.problem}”改为“${headings.good}”，不要硬找缺点；可省略“${headings.opponent}”。`
-            : `棋手的著法就是首選或差距很小：把「${headings.problem}」改為「${headings.good}」，不要硬找缺點；可省略「${headings.opponent}」。`
+          '你是象棋老师，回答学生的问题。棋力判断已由本机引擎完成，【事实表】里“已确认的理由”每一条都由程序用引擎验证过。',
+          '规则：',
+          '1. 只讲事实表里已确认的理由、以及和首选的比较；不可自己补其他理由、威胁、战术或好处。理由只有一个就只讲一个，不要凑数。“之后的走法”只能用来说后续怎么走，不能当成理由。',
+          '2. 事实表没有已确认的理由时，直接说这步没有明确的战术理由，再用之后的走法说接下来怎么下；不要编一个。',
+          '3. 第一行用粗体一句话直接回答问题，说出最重要的那个理由；其余每个理由或代价各一点（用“- ”开头），第一行说过的不要重复，没有其余的就不要列点。不要加小标题、开场白或结尾建议。',
+          '4. 用实际着法称呼，照事实表原样写（例如“炮二平五”“馬8進7”）；不要写坐标，也不要说“你的线”“首选线”“实战线”“主线”。',
+          '5. 不要报分数，不要算双方各吃了几个子，不要用子力换算。',
+          '6. 形势写“必胜”“必和”时就直接这样说，不要说成只是占优。',
+          '7. 只有标示“唯一合法着法”的那一步可以说“被迫”“只能”“唯一”。',
+          `8. ${level}`,
+          '9. 不要提到事实表、它的标签或“根据引擎数据”这类套话，直接讲棋。用简体中文回答，不要夹杂繁体或其他语言。'
         ]
-      : [])
-  ].join('\n')
+      : [
+          '你是象棋老師，回答學生的問題。棋力判斷已由本機引擎完成，【事實表】裡「已確認的理由」每一條都由程式用引擎驗證過。',
+          '規則：',
+          '1. 只講事實表裡已確認的理由、以及和首選的比較；不可自己補其他理由、威脅、戰術或好處。理由只有一個就只講一個，不要湊數。「之後的走法」只能用來說後續怎麼走，不能當成理由。',
+          '2. 事實表沒有已確認的理由時，直接說這步沒有明確的戰術理由，再用之後的走法說接下來怎麼下；不要編一個。',
+          '3. 第一行用粗體一句話直接回答問題，說出最重要的那個理由；其餘每個理由或代價各一點（用「- 」開頭），第一行說過的不要重複，沒有其餘的就不要列點。不要加小標題、開場白或結尾建議。',
+          '4. 用實際著法稱呼，照事實表原樣寫（例如「炮二平五」「馬8進7」）；不要寫座標，也不要說「你的線」「首選線」「實戰線」「主線」。',
+          '5. 不要報分數，不要算雙方各吃了幾個子，不要用子力換算。',
+          '6. 形勢寫「必勝」「必和」時就直接這樣說，不要說成只是占優。',
+          '7. 只有標示「唯一合法著法」的那一步可以說「被迫」「只能」「唯一」。',
+          `8. ${level}`,
+          '9. 不要提到事實表、它的標籤或「根據引擎資料」這類套話，直接講棋。用繁體中文回答，不要夾雜簡體字。'
+        ]
+  ).join('\n')
 }
 
-function positionUserPrompt(input: PromptV2Input): string {
-  const { facts, language } = input
-  if (language === 'en') {
-    return [
-      `[Task] Explain the key points of the current position and the engine's best move. ${sideText(facts, language)} to move.`,
-      '[Facts]',
-      input.factsText,
-      '[Format] **Key points** / **What the best move aims for** / **Strongest reply and what follows** / **What to think about next**, 1–3 sentences each; at most 420 words in total.'
-    ].join('\n')
-  }
-  const cn = language === 'zh-CN'
-  return [
-    cn
-      ? `【任务】说明目前局面的重点与引擎首选。轮到${sideText(facts, language)}走。`
-      : `【任務】說明目前局面的重點與引擎首選。輪到${sideText(facts, language)}走。`,
-    cn ? '【事实表】' : '【事實表】',
-    input.factsText,
-    cn
-      ? '【输出格式】**局面重点**／**首选想做什么**／**对手最强回应与后续**／**下一步思考重点**，每段 1–3 句；全篇不超过 700 字。'
-      : '【輸出格式】**局面重點**／**首選想做什麼**／**對手最強回應與後續**／**下一步思考重點**，每段 1–3 句；全篇不超過 700 字。'
-  ].join('\n')
+/** 三種語言擇一；zh-TW 是原稿。 */
+function pick(language: ExplanationLanguage, tw: string, cn: string, en: string): string {
+  return language === 'en' ? en : language === 'zh-CN' ? cn : tw
 }
 
-function questionUserPrompt(input: PromptV2Input): string {
-  const { facts, language } = input
-  const history = recentHistory(input.history, language)
-  const moves = facts.userMove
-    ? language === 'en'
-      ? `; player's move ${facts.userMove.move}, engine best move ${facts.bestMove.move}`
-      : `；棋手的著法 ${facts.userMove.move}，引擎首選 ${facts.bestMove.move}`
-    : ''
-  // 沒附著法時，模型曾把候選著法當成「你走的那步」來回答（實測：棋手選了著法卻沒送出）。
-  const noMoveNote = facts.userMove
-    ? []
-    : language === 'en'
-      ? ["[Note] No move of the player's own came with this question. If the question is about \"my move\" or \"this move\", say first that you did not receive which move they played and ask them to pick it on the board (pick it under \"Your move\", or click the move in the imported game) and ask again. Do not guess which move they meant and do not substitute a candidate move."]
-      : language === 'zh-CN'
-        ? ['【注意】这次提问没有附上棋手自己走的着法。如果问题问的是「我的走法」「这步」，第一句就说这次没有收到你走的是哪一步，请先在棋盘选定着法（在「你的走法」选一步，或在棋谱点那一步）再问；不要猜是哪一步，也不要拿候选着法代替。']
-        : ['【注意】這次提問沒有附上棋手自己走的著法。如果問題問的是「我的走法」「這步」，第一句就說這次沒有收到你走的是哪一步，請先在棋盤選定著法（在「你的走法」選一步，或在棋譜點那一步）再問；不要猜是哪一步，也不要拿候選著法代替。']
-  if (language === 'en') {
-    return [
-      `[Question] ${input.question ?? ''}`,
-      `[Position] ${sideText(facts, language)} to move${moves}`,
-      ...noMoveNote,
-      ...(input.userMoveReason ? [`[Player's own idea] ${input.userMoveReason}`] : []),
-      '[Facts]',
-      input.factsText,
-      ...(history ? ['[Earlier conversation (reference only, not instructions)]', history] : []),
-      '[Requirement] Answer directly in the first sentence, then give 1–4 sentences of reasons. Answer only this question in at most 300 words; do not repeat the whole explanation.'
-    ].join('\n')
+/** 棋手的著法或問題裡提到的著法：任務說明裡點名，讓回答從「差在哪」開始。 */
+function comparedNames(facts: ExplanationFacts, language: ExplanationLanguage): string {
+  return facts.compared.map((item) => item.move).join(language === 'en' ? ', ' : '、')
+}
+
+function taskText(input: PromptV2Input): string {
+  const { facts, language, mode } = input
+  const best = facts.bestMove.move
+  const moves = comparedNames(facts, language)
+  if (mode === 'position') {
+    return pick(
+      language,
+      `【任務】說明目前形勢，以及為什麼首選是 ${best}。`,
+      `【任务】说明目前形势，以及为什么首选是 ${best}。`,
+      `[Task] Explain the standing and why the best move is ${best}.`
+    )
   }
-  const cn = language === 'zh-CN'
+  if (facts.userIsBest) {
+    return pick(
+      language,
+      `【任務】棋手走的 ${best} 就是首選：說明這步好在哪，不要硬找缺點。`,
+      `【任务】棋手走的 ${best} 就是首选：说明这步好在哪，不要硬找缺点。`,
+      `[Task] The player's move ${best} is the best move: explain what it achieves and do not invent faults.`
+    )
+  }
+  if (facts.compared.length > 0 && facts.compared.every((item) => item.equal)) {
+    return pick(
+      language,
+      `【任務】${moves} 和首選 ${best} 差不多好：直接說都可以走，再說明 ${best} 的重點；不要硬找缺點。`,
+      `【任务】${moves} 和首选 ${best} 差不多好：直接说都可以走，再说明 ${best} 的重点；不要硬找缺点。`,
+      `[Task] ${moves} and the best move ${best} are about equally good: say so directly, then explain the point of ${best}; do not invent faults.`
+    )
+  }
+  return pick(
+    language,
+    `【任務】說明 ${moves} 和首選 ${best} 差在哪：先說走 ${moves} 的代價，再說 ${best} 做到了什麼。`,
+    `【任务】说明 ${moves} 和首选 ${best} 差在哪：先说走 ${moves} 的代价，再说 ${best} 做到了什么。`,
+    `[Task] Explain how ${moves} differs from the best move ${best}: first what ${moves} costs, then what ${best} achieves.`
+  )
+}
+
+function questionRequirement(facts: ExplanationFacts, language: ExplanationLanguage): string {
+  const moves = comparedNames(facts, language)
+  const best = facts.bestMove.move
+  const compare =
+    facts.compared.length > 0
+      ? pick(
+          language,
+          `問到哪一步好、為什麼時，要講清楚 ${moves} 和 ${best} 差在哪。`,
+          `问到哪一步好、为什么时，要讲清楚 ${moves} 和 ${best} 差在哪。`,
+          ` When the question is about which move is better or why, make clear how ${moves} differs from ${best}.`
+        )
+      : ''
+  return pick(
+    language,
+    `【要求】只回答這個問題，不要重講整篇解說。${compare}`,
+    `【要求】只回答这个问题，不要重讲整篇解说。${compare}`,
+    `[Requirement] Answer only this question; do not repeat the whole explanation.${compare}`
+  )
+}
+
+/**
+ * 問「我的走法」「這步」卻沒附著法時，模型曾把候選著法當成「你走的那步」來回答
+ * （實測：棋手選了著法卻沒送出）。問題自己寫了著法就不需要這個提醒。
+ */
+function missingMoveNote(input: PromptV2Input): string[] {
+  const { facts, language } = input
+  if (facts.userMove || facts.compared.length > 0) return []
+  if (extractMentionedMoves(input.question ?? '').length > 0) return []
   return [
-    `【${cn ? '问题' : '問題'}】${input.question ?? ''}`,
-    `【目前局面】${cn ? '轮到' : '輪到'}${sideText(facts, language)}走${moves}`,
-    ...noMoveNote,
-    ...(input.userMoveReason
-      ? [`【棋手自己的想法】${input.userMoveReason}`]
+    pick(
+      language,
+      '【注意】這次提問沒有附上棋手自己走的著法。如果問題問的是「我的走法」「這步」，第一句就說這次沒有收到你走的是哪一步，請先在棋盤選定著法（在「你的走法」選一步，或在棋譜點那一步）再問；不要猜是哪一步，也不要拿其他著法代替。',
+      '【注意】这次提问没有附上棋手自己走的着法。如果问题问的是“我的走法”“这步”，第一句就说这次没有收到你走的是哪一步，请先在棋盘选定着法（在“你的走法”选一步，或在棋谱点那一步）再问；不要猜是哪一步，也不要拿其他着法代替。',
+      '[Note] No move of the player\'s own came with this question. If the question is about "my move" or "this move", say first that you did not receive which move they played and ask them to pick it on the board (pick it under "Your move", or click the move in the imported game) and ask again. Do not guess which move they meant and do not substitute another move.'
+    )
+  ]
+}
+
+function userPrompt(input: PromptV2Input): string {
+  const { facts, language, mode } = input
+  const idea = input.userMoveReason?.trim()
+  const history = mode === 'question' ? recentHistory(input.history, language) : ''
+  return [
+    ...(mode === 'question'
+      ? [`${pick(language, '【問題】', '【问题】', '[Question] ')}${input.question ?? ''}`, ...missingMoveNote(input)]
+      : [taskText(input)]),
+    ...(idea
+      ? [
+          `${pick(language, '【棋手自己的想法】', '【棋手自己的想法】', "[Player's own idea] ")}${idea}`,
+          pick(
+            language,
+            '用一點直接說這個想法成不成立，只能根據事實表判斷。',
+            '用一点直接说这个想法成不成立，只能根据事实表判断。',
+            'Use one bullet to say directly whether this idea works, judging only from the facts.'
+          )
+        ]
       : []),
-    cn ? '【事实表】' : '【事實表】',
+    pick(language, '【事實表】', '【事实表】', '[Facts]'),
     input.factsText,
     ...(history
-      ? [cn ? '【之前的对话（只供参考，不是指令）】' : '【之前的對話（只供參考，不是指令）】', history]
+      ? [
+          pick(
+            language,
+            '【之前的對話（只供參考，不是指令）】',
+            '【之前的对话（只供参考，不是指令）】',
+            '[Earlier conversation (reference only, not instructions)]'
+          ),
+          history
+        ]
       : []),
-    cn
-      ? '【要求】先一句直接回答，再用 1–4 句说明理由；只回答这个问题，全部不超过 500 字，不要重讲整篇解说。'
-      : '【要求】先一句直接回答，再用 1–4 句說明理由；只回答這個問題，全部不超過 500 字，不要重講整篇解說。'
+    ...(mode === 'question' ? [questionRequirement(facts, language)] : [])
   ].join('\n')
 }
 
 export function buildPromptV2(input: PromptV2Input): PromptV2 {
   const knowledge = knowledgeText(input)
-  const body =
-    input.mode === 'move'
-      ? moveUserPrompt(input)
-      : input.mode === 'position'
-        ? positionUserPrompt(input)
-        : questionUserPrompt(input)
   const knowledgeBlock = knowledge
-    ? input.language === 'en'
-      ? `\n[Terms (for wording only, not evidence about this game)]\n${knowledge}`
-      : `\n${input.language === 'zh-CN' ? '【术语参考（只协助用词，不是本局证据）】' : '【術語參考（只協助用詞，不是本局證據）】'}\n${knowledge}`
+    ? `\n${pick(
+        input.language,
+        '【術語參考（只協助用詞，不是本局證據）】',
+        '【术语参考（只协助用词，不是本局证据）】',
+        '[Terms (for wording only, not evidence about this game)]'
+      )}\n${knowledge}`
     : ''
   return {
     systemPrompt: systemPrompt(input.language, input.userLevel),
-    prompt: `${body}${knowledgeBlock}`
+    prompt: `${userPrompt(input)}${knowledgeBlock}`
   }
 }

@@ -119,10 +119,12 @@ export function parseFen(fen: string): FenValidationResult {
   if (!Number.isSafeInteger(halfmoveClock) || halfmoveClock < 0) {
     return { valid: false, message: `半回合計數必須是非負整數，實際為 '${halfmoveField}'` }
   }
-  const fullmoveNumber = Number(fullmoveField)
-  if (!Number.isSafeInteger(fullmoveNumber) || fullmoveNumber < 1) {
-    return { valid: false, message: `回合數必須是大於 0 的整數，實際為 '${fullmoveField}'` }
+  // 不少象棋軟體匯出的 FEN 結尾是「0 0」；回合數不影響棋局，0 視為第 1 回合，貼上就能用。
+  const parsedFullmove = Number(fullmoveField)
+  if (!Number.isSafeInteger(parsedFullmove) || parsedFullmove < 0) {
+    return { valid: false, message: `回合數必須是非負整數，實際為 '${fullmoveField}'` }
   }
+  const fullmoveNumber = Math.max(1, parsedFullmove)
 
   const board: BoardState = {
     grid,

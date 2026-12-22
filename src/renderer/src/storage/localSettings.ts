@@ -10,8 +10,12 @@ import { ALL_PROVIDER_IDS, type AIProviderId } from '@shared/types/AIProviderTyp
 import { normalizeSettings } from '@shared/logic/validation/ValidationUtils'
 
 const SETTINGS_KEY = 'xiangqi.settings'
-/** 最後一個仍含使用者可調 Harness 參數與雙引擎開關的設定版本（P4-4／P4-5 移除）。 */
-const SETTINGS_VERSION_WITH_HARNESS_FIELDS = 4
+/**
+ * 可以直接升級、其他設定原樣保留的舊版本：
+ * v4 仍含使用者可調 Harness 參數與雙引擎開關（normalizeSettings 會丟棄）；
+ * v5 沒有雲庫開關（補預設值）。userLevel 在 v0.4.18 以前有畫面可選，存的值是使用者的選擇，照樣保留。
+ */
+const UPGRADABLE_SETTINGS_VERSIONS = [4, 5]
 /** 初始設定嚮導完成旗標（'1' = 不再顯示嚮導） */
 const SETUP_COMPLETED_KEY = 'setup_completed'
 
@@ -76,8 +80,7 @@ export function loadSettings(): AppSettings {
     const raw = localStorage.getItem(SETTINGS_KEY)
     if (!raw) return DEFAULT_SETTINGS
     const parsed = JSON.parse(raw) as Record<string, unknown>
-    if (parsed.version === SETTINGS_VERSION_WITH_HARNESS_FIELDS) {
-      // v4 → v5：只移除 Harness 參數與雙引擎開關，其他設定原樣保留。
+    if (UPGRADABLE_SETTINGS_VERSIONS.includes(parsed.version as number)) {
       const migrated = normalizeSettings(parsed, DEFAULT_SETTINGS)
       void saveSettings(migrated)
       return migrated

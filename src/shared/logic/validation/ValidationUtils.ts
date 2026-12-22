@@ -1,6 +1,6 @@
 import { ALL_PROVIDER_IDS, type AIProviderId } from '../../types/AIProviderTypes'
 import type { BoardState, FenValidationResult } from '../../types/BoardState'
-import type { AppSettings } from '../../types/Settings'
+import type { AppSettings, UserLevel } from '../../types/Settings'
 import { parseFen } from '../board/fen'
 import { legalMoveCheck, type MoveCheckResult } from '../board/moves'
 
@@ -41,6 +41,8 @@ export const REMOVED_SETTING_KEYS = [
   'harnessFocusedMaxOutputTokens'
 ] as const
 
+const USER_LEVELS: readonly UserLevel[] = ['basic', 'intermediate', 'advanced']
+
 export function normalizeSettings(value: unknown, fallback: AppSettings): AppSettings {
   if (typeof value !== 'object' || value === null) return fallback
   const candidate: Record<string, unknown> & AppSettings = {
@@ -75,6 +77,9 @@ export function normalizeSettings(value: unknown, fallback: AppSettings): AppSet
       fallback.userMoveEvalMovetimeMs
     ),
     multiPv: clampInteger(candidate.multiPv, 1, 5, fallback.multiPv),
+    userLevel: USER_LEVELS.includes(candidate.userLevel) ? candidate.userLevel : fallback.userLevel,
+    useEndgameCloud:
+      typeof candidate.useEndgameCloud === 'boolean' ? candidate.useEndgameCloud : fallback.useEndgameCloud,
     version: fallback.version
   }
 }

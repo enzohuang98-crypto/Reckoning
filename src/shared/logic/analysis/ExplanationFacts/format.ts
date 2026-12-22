@@ -1,299 +1,252 @@
 /**
- * 把事實表排成給模型看的文字（formatFactsForPrompt），以及「引擎重點摘要」用的單線摘要（summarizeLine）。
+ * 把事實表排成給模型看的文字（formatFactsForPrompt），並提供「引擎重點摘要」共用的句子。
  * 只負責排版；所有字串來自 labels.ts。
  */
 
 import type { ExplanationLanguage } from '../../../types/AIExplanationTypes'
 import type { PieceColor, PieceType } from '../../../types/BoardState'
-import { MISTAKE_LEVEL_LABELS } from '../../../types/MoveComparisonResult'
 import { fileNumeral } from '../../board/ChineseNotation'
+import type { BestMoveReason, ComparedMoveCost, PieceRef, ReasonMove } from '../verifiedReasons'
 import { INVENTORY_ORDER, opponent } from './common'
 import { LABELS, type FactLabels } from './labels'
 import {
-  MAX_FACT_LINE_PLIES,
   MAX_FACTS_PROMPT_CHARS,
+  type ComparedMoveFact,
   type ExplanationFacts,
-  type FactDifference,
-  type IdeaFact,
   type LineFacts,
-  type MoveFact,
-  type PlyFact,
-  type ThreatFact
+  type PlyFact
 } from './types'
 
-function capturesText(
-  captures: Record<PieceColor, PieceType[]>,
-  labels: FactLabels
-): string {
-  const parts = (['red', 'black'] as const)
-    .filter((side) => captures[side].length > 0)
-    .map((side) =>
-      labels.capturesOf(
-        labels.side[side],
-        captures[side]
-          .map((piece) => labels.named(labels.side[opponent(side)], labels.piece[opponent(side)][piece]))
-          .join('、')
-      )
-    )
-  return parts.length > 0 ? parts.join('；') : labels.capturesNone
-}
-
-function protectionText(threat: ThreatFact, labels: FactLabels, language: ExplanationLanguage): string {
-  if (!threat.protected) return labels.unprotectedLabel
-  if (!threat.recapturer) return labels.protectedLabel
-  const defender = threat.side
-  const { piece, file } = threat.recapturer
-  const name =
-    language === 'en'
-      ? `${labels.piece[defender][piece]} on file ${file}`
-      : `${fileNumeral(defender, defender === 'red' ? 9 - file : file - 1)}路${labels.piece[defender][piece]}`
-  return labels.protectedBy(name)
-}
-
 /** 帶「路」的子名：紅方用中文數字、黑方用阿拉伯數字（英文一律用數字）。 */
-function locatedName(
-  side: PieceColor,
-  piece: PieceType,
-  file: number,
-  labels: FactLabels,
-  language: ExplanationLanguage,
-  note?: string
+function pieceName(ref: PieceRef, labels: FactLabels, language: ExplanationLanguage): string {
+  const numeral =
+    language === 'en'
+      ? String(ref.file)
+      : fileNumeral(ref.side, ref.side === 'red' ? 9 - ref.file : ref.file - 1)
+  // 九宮裡的將帥只有一個，不需要標路；兵卒在第 5 路時叫中兵／中卒。
+  return labels.located(
+    labels.side[ref.side],
+    numeral,
+    labels.piece[ref.side][ref.piece],
+    ref.piece === 'pawn' && ref.file === 5
+  )
+}
+
+/** 「卒5平6，接著要吃紅三路相」：一步棋加上它做到的事。 */
+export function reasonMoveText(item: ReasonMove, language: ExplanationLanguage): string {
+  const labels = LABELS[language]
+  const text =
+    item.effect.kind === 'checks'
+      ? labels.effect.checks(item.move)
+      : labels.effect[item.effect.kind](item.move, pieceName(item.effect.target, labels, language))
+  return item.shape ? `${text}${labels.effect.shape(labels.shape[item.shape])}` : text
+}
+
+function sentences(parts: string[], language: ExplanationLanguage): string {
+  return parts.join(language === 'en' ? ' ' : '')
+}
+
+export function reasonText(
+  reason: BestMoveReason,
+  facts: ExplanationFacts,
+  language: ExplanationLanguage
 ): string {
-  const numeral = language === 'en' ? String(file) : fileNumeral(side, side === 'red' ? 9 - file : file - 1)
-  return labels.located(labels.side[side], numeral, labels.piece[side][piece], piece === 'pawn' && file === 5, note)
-}
-
-function formatPly(ply: PlyFact, labels: FactLabels, language: ExplanationLanguage): string {
-  const pieceName = labels.piece[ply.side][ply.piece]
-  const parts: string[] = ply.onlyLegalMove ? [labels.onlyLegalMove] : []
-  parts.push(...ply.descriptors.map((descriptor) => labels.descriptor[descriptor](pieceName)))
-  const enemy = opponent(ply.side)
-  parts.push(
-    ply.captured
-      ? labels.capture(
-          ply.capturedFile !== null
-            ? locatedName(enemy, ply.captured, ply.capturedFile, labels, language)
-            : labels.named(labels.side[enemy], labels.piece[enemy][ply.captured])
-        )
-      : labels.noCapture
-  )
-  parts.push(ply.givesCheck ? labels.check : labels.noCheck)
-  if (ply.threats.length > 0) {
-    parts.push(
-      `${labels.threats}：${ply.threats
-        .map(
-          (threat) =>
-            locatedName(
-              threat.side,
-              threat.piece,
-              threat.file,
-              labels,
-              language,
-              protectionText(threat, labels, language)
-            )
-        )
-        .join('、')}`
-    )
-  }
-  return ` ${ply.ply}. ${labels.side[ply.side]} ${ply.move}：${parts.join('；')}`
-}
-
-function formatLine(
-  title: string,
-  line: LineFacts,
-  labels: FactLabels,
-  maxPlies: number,
-  language: ExplanationLanguage
-): string[] {
-  const lines = [`${title}：`]
-  const shown = line.plies.slice(0, maxPlies)
-  for (const ply of shown) lines.push(formatPly(ply, labels, language))
-  // 只列子數：子力價值要看局面，沒有固定換算，交給引擎評估，不在事實表裡判斷誰划算。
-  const taken: Record<PieceColor, PieceType[]> = { red: [], black: [] }
-  for (const ply of shown) if (ply.captured) taken[ply.side].push(ply.captured)
-  if (taken.red.length + taken.black.length > 0) {
-    const diff = taken.red.length - taken.black.length
-    const note =
-      diff === 0
-        ? labels.capturesEven(taken.red.length)
-        : labels.capturesMore(labels.side[diff > 0 ? 'red' : 'black'], Math.abs(diff))
-    lines.push(` ${labels.lineCaptures(capturesText(taken, labels), note)}`)
-  }
-  // 版面縮短時看「下一手（未列出）」是否吃子；沒縮短時看主線之後的那一手。
-  const continues = shown.length < line.plies.length ? line.plies[shown.length].captured !== null : Boolean(line.capturesContinue)
-  if (continues) lines.push(` ${labels.capturesContinue}`)
-  if (line.plies.length > maxPlies) lines.push(` ${labels.truncatedNote}`)
-  if (line.warning) lines.push(` ${line.warning}`)
-  const last = line.plies.at(-1)
-  if (last && line.plies.length <= maxPlies) {
-    const loser = labels.side[opponent(last.side)]
-    if (line.endsWith === 'checkmate') lines.push(` ${labels.checkmate(loser)}`)
-    if (line.endsWith === 'stalemate') lines.push(` ${labels.stalemate(loser)}`)
-  }
-  return lines
-}
-
-/** 一條「如果…」：標題、逐手事實，關鍵那一手後面加上標記。 */
-function formatIdea(
-  idea: IdeaFact,
-  sideToMove: PieceColor,
-  labels: FactLabels,
-  maxPlies: number,
-  language: ExplanationLanguage
-): string[] {
-  const title = labels.ideaTitle[idea.kind](
-    labels.side[sideToMove],
-    labels.side[opponent(sideToMove)],
-    idea.reply ?? ''
-  )
-  const lines = formatLine(title, idea.line, labels, maxPlies, language)
-  // formatLine 的第 0 行是標題，第 N 行就是第 N 手（列出的手數內）。
-  if (idea.keyPly <= Math.min(maxPlies, idea.line.plies.length)) {
-    lines[idea.keyPly] = `${lines[idea.keyPly]}　${labels.keyMove}`
-  }
-  return lines
-}
-
-export function formatDifference(difference: FactDifference, labels: FactLabels): string {
-  switch (difference.kind) {
-    case 'no_captures':
-      return labels.noCaptures(difference.plies)
-    case 'first_capture': {
-      const enemy = opponent(difference.side)
-      return labels.firstCapture(
-        difference.line === 'best' ? labels.bestLineName : labels.userLineName,
-        difference.ply,
-        labels.side[difference.side],
-        labels.piece[difference.side][difference.piece],
-        labels.named(labels.side[enemy], labels.piece[enemy][difference.captured]),
-        labels.otherCapture(difference.otherLineCaptureFirstAt)
+  const labels = LABELS[language]
+  const best = facts.bestMove.move
+  const side = labels.side[facts.sideToMove]
+  const other = labels.side[opponent(facts.sideToMove)]
+  switch (reason.kind) {
+    case 'mates':
+      return labels.mates(reason.line.join(' '))
+    case 'wins_material':
+      return labels.winsMaterial(reason.line.join(' '), pieceName(reason.target, labels, language))
+    case 'stops_threat':
+      return sentences(
+        [
+          labels.stopsThreat(side, other, reasonMoveText(reason.threat, language)),
+          reason.answer
+            ? labels.threatAnswer(best, reason.threat.move, reasonMoveText(reason.answer, language))
+            : labels.threatGone(best)
+        ],
+        language
       )
-    }
-    case 'first_check':
-      return labels.firstCheck(
-        difference.line === 'best' ? labels.bestLineName : labels.userLineName,
-        difference.ply,
-        labels.side[difference.side],
-        labels.otherCheck(difference.otherLineCheckAt)
+    case 'prevents_move':
+      return labels.preventsMove(
+        best,
+        labels.side[reason.side],
+        reason.move,
+        reason.blocked && pieceName(reason.blocked, labels, language)
       )
-    case 'material':
-      return labels.material(capturesText(difference.best, labels), capturesText(difference.user, labels))
+    case 'prepares':
+      return sentences(
+        [
+          labels.prepares(best, reasonMoveText(reason.next, language)),
+          reason.tooEarly
+            ? labels.tooEarly(reason.next.move, reasonMoveText(reason.tooEarly, language))
+            : labels.notYetLegal(reason.next.move)
+        ],
+        language
+      )
+    case 'avoids_check':
+      return labels.avoidsCheck(best, reason.other, reason.check)
   }
 }
 
-function render(facts: ExplanationFacts, labels: FactLabels, maxPlies: number, language: ExplanationLanguage): string {
-  const out: string[] = []
-  out.push(`${labels.toMove}：${labels.side[facts.sideToMove]}${language === 'en' ? '' : '方'}`)
-  if (facts.inventory) {
-    const inventory = facts.inventory
-    const sides = (['red', 'black'] as const).map((side) => {
-      // 同種子合併成「兵×3」。
-      const names = INVENTORY_ORDER.flatMap((piece) => {
-        const count = inventory[side].filter((item) => item === piece).length
-        if (count === 0) return []
-        return [`${labels.piece[side][piece]}${count > 1 ? `×${count}` : ''}`]
+export function costText(
+  cost: ComparedMoveCost,
+  facts: ExplanationFacts,
+  language: ExplanationLanguage
+): string {
+  const labels = LABELS[language]
+  switch (cost.kind) {
+    case 'loses_material':
+      return labels.losesMaterial(
+        cost.line.slice(0, -1).join(' '),
+        reasonMoveText(cost.last, language),
+        facts.bestMove.move
+      )
+    case 'loses_tempo':
+      return labels.losesTempo({
+        move: cost.move,
+        reply: cost.reply.move,
+        ...(cost.captured ? { captured: pieceName(cost.captured, labels, language) } : {}),
+        target:
+          cost.reply.effect.kind === 'checks' ? '' : pieceName(cost.reply.effect.target, labels, language),
+        ...(cost.answer ? { answer: cost.answer } : {}),
+        best: facts.bestMove.move,
+        ...(cost.instead ? { instead: reasonMoveText(cost.instead, language) } : {})
       })
-      return labels.inventorySide(labels.side[side], names.length > 0 ? names.join('、') : labels.inventoryEmpty)
+    case 'gets_mated':
+      return labels.getsMated(cost.line.join(' '))
+    case 'ignores_threat':
+      return labels.ignoresThreat(reasonMoveText(cost.threat, language))
+    case 'allows_move':
+      return labels.allowsMove(cost.move)
+  }
+}
+
+/** 一步比較著法的結論：一樣好、差多少，或殘局庫結果變了。 */
+export function comparedVerdict(item: ComparedMoveFact, language: ExplanationLanguage): string {
+  const labels = LABELS[language]
+  if (item.tablebase) return item.equal ? labels.equalMove : labels.tablebaseChanges[item.tablebase]
+  if (item.equal) return labels.equalMove
+  return item.level && item.level !== 'unknown' ? labels.worse(labels.level[item.level]) : labels.gapUnknown
+}
+
+export function outlookText(facts: ExplanationFacts, language: ExplanationLanguage): string | null {
+  const { outlook } = facts
+  if (!outlook) return null
+  const labels = LABELS[language].outlook
+  const side = outlook.favours ? LABELS[language].side[outlook.favours] : ''
+  switch (outlook.level) {
+    case 'even':
+      return labels.even
+    case 'tablebase_draw':
+      return labels.tablebaseDraw
+    case 'tablebase_win':
+      return labels.tablebaseWin(side, outlook.rounds ?? 0)
+    default:
+      return labels[outlook.level](side)
+  }
+}
+
+function plyText(ply: PlyFact, labels: FactLabels, language: ExplanationLanguage): string {
+  const notes = [
+    ...(ply.onlyLegalMove ? [labels.onlyLegalMove] : []),
+    ...ply.descriptors.map((descriptor) => labels.descriptor[descriptor](labels.piece[ply.side][ply.piece])),
+    ...(ply.captured && ply.capturedFile !== null
+      ? [
+          labels.capture(
+            pieceName(
+              { side: opponent(ply.side), piece: ply.captured, file: ply.capturedFile },
+              labels,
+              language
+            )
+          )
+        ]
+      : []),
+    ...(ply.givesCheck ? [labels.check] : []),
+    ...(ply.shape ? [labels.shape[ply.shape]] : [])
+  ]
+  const note = notes.join(labels.listSeparator)
+  return `${ply.ply}. ${labels.side[ply.side]} ${ply.move}${note ? (language === 'en' ? ` (${note})` : `（${note}）`) : ''}`
+}
+
+/** 一條線排成一行：「1. 紅 炮二平五（炮進入中路） 2. 黑 馬8進7（跳馬出動）」。 */
+export function lineText(line: LineFacts, language: ExplanationLanguage): string {
+  const labels = LABELS[language]
+  const last = line.plies.at(-1)
+  const loser = last ? labels.side[opponent(last.side)] : ''
+  const ending =
+    line.endsWith === 'checkmate' ? labels.checkmate(loser) : line.endsWith === 'stalemate' ? labels.stalemate(loser) : ''
+  return [...line.plies.map((ply) => plyText(ply, labels, language)), ...(ending ? [ending] : [])].join('　')
+}
+
+function inventoryText(
+  inventory: Record<PieceColor, PieceType[]>,
+  labels: FactLabels,
+  language: ExplanationLanguage
+): string {
+  const sides = (['red', 'black'] as const).map((side) => {
+    // 同種子合併成「兵×3」。
+    const names = INVENTORY_ORDER.flatMap((piece) => {
+      const count = inventory[side].filter((item) => item === piece).length
+      return count === 0 ? [] : [`${labels.piece[side][piece]}${count > 1 ? `×${count}` : ''}`]
     })
-    out.push(labels.inventory(sides.join('；')))
-  }
-  const scores = [facts.bestMove, facts.userMove, ...facts.candidates].map((move) => move?.score)
-  if (scores.some((item) => item?.kind === 'pawns')) out.push(labels.perspective(labels.side[facts.sideToMove]))
-  const score = (move: MoveFact): string => {
-    if (!move.score) return ''
-    const text =
-      move.score.kind === 'mate'
-        ? move.score.text
-        : `${move.score.value > 0 ? '+' : ''}${move.score.value.toFixed(2)} ${labels.pawns}`
-    return `（${labels.evaluation} ${text}）`
-  }
-  const headline = [`${labels.bestMove}：${facts.bestMove.move}${score(facts.bestMove)}`]
-  if (facts.userMove) headline.push(`${labels.userMove}：${facts.userMove.move}${score(facts.userMove)}`)
-  if (facts.mistakeLevel || facts.scoreGapPawns !== undefined) {
-    const level = facts.mistakeLevel
-      ? language === 'en'
-        ? facts.mistakeLevel.replace(/_/g, ' ')
-        : MISTAKE_LEVEL_LABELS[facts.mistakeLevel]
-      : ''
-    const gap = facts.scoreGapPawns !== undefined ? `${facts.scoreGapPawns} ${labels.pawns}` : ''
-    headline.push(`${labels.gap}：${[level, gap ? `（${gap}）` : ''].join('')}`)
-  }
-  out.push(headline.join('；'))
-  if (facts.userIsBest) out.push(labels.userIsBest)
-  out.push(...formatLine(labels.bestLine, facts.bestLine, labels, maxPlies, language))
-  if (facts.userLine) out.push(...formatLine(labels.userLine, facts.userLine, labels, maxPlies, language))
-  if (facts.differences.length > 0) {
-    out.push(`${labels.differences}：`)
-    for (const difference of facts.differences) out.push(` - ${formatDifference(difference, labels)}`)
-  }
-  if (facts.ideas && facts.ideas.length > 0) {
-    out.push(`${labels.ideasHeading}：`)
-    for (const idea of facts.ideas) out.push(...formatIdea(idea, facts.sideToMove, labels, maxPlies, language))
-  }
-  const others = facts.candidates.filter(
-    (candidate) => candidate.move !== facts.bestMove.move && candidate.move !== facts.userMove?.move
-  )
-  if (others.length > 0) {
-    out.push(`${labels.candidates}：${others.map((candidate) => `${candidate.move}${score(candidate)}`).join('、')}`)
-  }
-  const text = out.join('\n')
-  return language === 'en' ? toAsciiPunctuation(text) : text
+    return labels.inventorySide(labels.side[side], names.length > 0 ? names.join(labels.listSeparator) : labels.inventoryEmpty)
+  })
+  return labels.inventory(sides.join(language === 'en' ? '; ' : '；'))
 }
 
-/** 英文事實表改用半形標點，避免中英混排的全形冒號與括號。 */
-function toAsciiPunctuation(text: string): string {
-  return text
-    .replace(/：/g, ': ')
-    .replace(/；/g, '; ')
-    .replace(/（/g, ' (')
-    .replace(/）/g, ')')
-    .replace(/、/g, ', ')
-    .replace(/ +\n/g, '\n')
-}
-
-/** 給模型看的事實表文字；超過上限時逐步減少列出的手數。 */
+/** 給模型看的事實表文字。 */
 export function formatFactsForPrompt(
   facts: ExplanationFacts,
   language: ExplanationLanguage = 'zh-TW'
 ): string {
   const labels = LABELS[language]
-  let maxPlies = MAX_FACT_LINE_PLIES
-  let text = render(facts, labels, maxPlies, language)
-  while (text.length > MAX_FACTS_PROMPT_CHARS && maxPlies > 2) {
-    maxPlies -= 2
-    text = render(facts, labels, maxPlies, language)
+  const colon = language === 'en' ? ': ' : '：'
+  const side = labels.side[facts.sideToMove]
+  const outlook = outlookText(facts, language)
+  const out: string[] = [
+    labels.toMove(side),
+    ...(facts.inCheck ? [labels.inCheck(side)] : []),
+    ...(facts.inventory ? [inventoryText(facts.inventory, labels, language)] : []),
+    ...(outlook ? [outlook] : []),
+    labels.bestMove(facts.bestMove.move),
+    ...(facts.userIsBest ? [labels.userIsBest] : [])
+  ]
+  if (facts.reasons.length > 0) {
+    out.push(labels.reasonsHeading)
+    facts.reasons.forEach((reason, index) => out.push(`${index + 1}. ${reasonText(reason, facts, language)}`))
+  } else {
+    out.push(facts.reasonsChecked ? labels.noReasons : labels.reasonsUnchecked)
   }
-  return text.length > MAX_FACTS_PROMPT_CHARS ? text.slice(0, MAX_FACTS_PROMPT_CHARS) : text
-}
-
-/** 顯示用的單條主線（前 N 手）及其關鍵事件，供「引擎重點摘要」使用。 */
-export function summarizeLine(
-  line: LineFacts,
-  language: ExplanationLanguage = 'zh-TW',
-  maxPlies = 6
-): { moves: string[]; events: string[] } {
-  const labels = LABELS[language]
-  const events: string[] = []
-  for (const ply of line.plies.slice(0, maxPlies)) {
-    const side = labels.side[ply.side]
-    if (ply.captured) {
-      const enemy = opponent(ply.side)
-      events.push(
-        language === 'en'
-          ? `ply ${ply.ply}: ${side} ${labels.piece[ply.side][ply.piece]} captures ${labels.side[enemy]} ${labels.piece[enemy][ply.captured]}`
-          : `第 ${ply.ply} 手${side}${labels.piece[ply.side][ply.piece]}吃${labels.side[enemy]}${labels.piece[enemy][ply.captured]}`
-      )
-    }
-    if (ply.givesCheck) {
-      events.push(language === 'en' ? `ply ${ply.ply}: ${side} gives check` : `第 ${ply.ply} 手${side}方${labels.check}`)
+  if (facts.compared.length > 0) {
+    out.push(labels.comparedHeading)
+    for (const item of facts.compared) {
+      out.push(`- ${labels.compared(item.move, item.isUserMove, comparedVerdict(item, language))}`)
+      for (const cost of item.costs) out.push(`  - ${costText(cost, facts, language)}`)
+      if (!item.equal && item.costs.length === 0 && facts.reasonsChecked && !item.tablebase) {
+        out.push(`  - ${facts.reasons.length > 0 ? labels.noCost : labels.noDifference}`)
+      }
     }
   }
-  if (line.endsWith && line.plies.length <= maxPlies) {
-    const last = line.plies.at(-1)
-    if (last) {
-      const loser = labels.side[opponent(last.side)]
-      events.push(line.endsWith === 'checkmate' ? labels.checkmate(loser) : labels.stalemate(loser))
-    }
+  if (facts.alternatives.length > 0) {
+    out.push(labels.alternatives(facts.alternatives.map((item) => item.move).join(labels.listSeparator)))
   }
-  return { moves: line.plies.slice(0, maxPlies).map((ply) => ply.move), events }
+  const lines = [
+    { move: facts.bestMove.move, line: facts.bestLine },
+    ...facts.compared.map((item) => ({ move: item.move, line: item.line }))
+  ].filter((item) => item.line.plies.length > 0)
+  if (lines.length > 0) {
+    out.push(labels.linesHeading)
+    for (const { move, line } of lines) out.push(`- ${labels.lineAfter(move)}${colon}${lineText(line, language)}`)
+  }
+  // 超過上限時先捨去最後面的「之後的走法」，理由與比較一定留著。
+  while (out.join('\n').length > MAX_FACTS_PROMPT_CHARS && lines.length > 0) {
+    out.pop()
+    lines.pop()
+    if (lines.length === 0) out.pop()
+  }
+  return out.join('\n')
 }

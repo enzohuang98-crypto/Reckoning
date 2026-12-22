@@ -180,6 +180,27 @@ export function EngineSettingsSection({
             />
           </div>
         </section>
+
+        <section className="card">
+          <div className="section-heading">
+            <div>
+              <span className="eyebrow">ENDGAME CLOUD</span>
+              <h3>殘局雲庫</h3>
+            </div>
+          </div>
+          <label className="row gap">
+            <input
+              type="checkbox"
+              checked={settings.useEndgameCloud}
+              onChange={(event) => update({ useEndgameCloud: event.target.checked })}
+            />
+            <span>殘局先查線上殘局庫（象棋雲庫）</span>
+          </label>
+          <p className="muted small">
+            子數很少的局面會先查 chessdb.cn 的殘局庫，直接告訴你必勝、必和或必敗；查不到或沒有網路時改用本機引擎。
+            開啟時會把棋盤局面傳到該網站，不會傳送你的帳號、金鑰或對話。
+          </p>
+        </section>
       </div>
     </div>
   )

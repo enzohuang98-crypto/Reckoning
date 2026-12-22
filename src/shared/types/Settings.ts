@@ -27,6 +27,8 @@ export interface AppSettings {
   aiBaseUrl: string
   /** 使用者棋力 */
   userLevel: UserLevel
+  /** 殘局（子數很少時）是否查線上殘局庫；會把棋盤局面送到 chessdb.cn。 */
+  useEndgameCloud: boolean
   /** 解說語言（本專案擴充，SDS 未定義） */
   language: ExplanationLanguage
   /** schema 版本 */
@@ -42,6 +44,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   aiModel: 'claude-sonnet-4-6',
   aiBaseUrl: '',
   userLevel: 'intermediate',
+  useEndgameCloud: true,
   language: 'zh-TW',
-  version: 5
+  version: 6
 }

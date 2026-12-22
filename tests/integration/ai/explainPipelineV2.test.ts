@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runExplainPipelineV2, type ExplainPipelineDeps } from '../../../src/main/ai/explain/ExplainPipelineV2'
+import { clearReasonProbeCache, type LineEvaluator } from '../../../src/main/ai/explain/reasonResearch'
 import { prepareExplanationExecution } from '../../../src/main/ai/prepareExplanationExecution'
 import { AIHttpError, AIResponseValidationError } from '../../../src/main/ai/http'
 import { checkAnswer } from '../../../src/shared/logic/ai/AnswerCheck'
@@ -8,7 +9,7 @@ import { buildExplanationFacts } from '../../../src/shared/logic/analysis/Explan
 import { compareMove } from '../../../src/shared/logic/analysis/MoveComparisonService'
 import type { AIExplanationRequest, ExplanationLanguage } from '../../../src/shared/types/AIExplanationTypes'
 import type { AIExplanationStreamChunk, AIProvider } from '../../../src/shared/types/AIProviderTypes'
-import type { EngineAnalysis } from '../../../src/shared/types/EngineAnalysis'
+import type { EngineAnalysis, ReasonProbes } from '../../../src/shared/types/EngineAnalysis'
 import type { HarnessTrace } from '../../../src/shared/types/Harness'
 import type { AnalysisSession } from '../../../src/main/storage/AnalysisSessionStore'
 
@@ -93,8 +94,8 @@ function sessionFor(fixture: FixtureCase): AnalysisSession {
 
 interface RunOptions {
   backupModels?: string[]
-  /** 假引擎（只需要 probeIdeas）；預設沒有引擎。 */
-  adapter?: unknown
+  /** 假引擎（只需要 evaluateLine）；預設沒有引擎。 */
+  adapter?: LineEvaluator
   timing?: ExplainPipelineDeps['timing']
 }
 
@@ -398,43 +399,66 @@ async function main(): Promise<void> {
   assert.equal(bare.result?.answerKind, 'ai')
   assert.equal(bare.traces.at(-1)?.attempts?.[0].networkCode, undefined)
 
-  // 關鍵著法檢查：解說前另外問引擎「如果…」，結果寫進事實表給模型；失敗不影響解說，同一局面只問一次。
+  // 理由驗證：解說前另外問引擎，只有通過的理由才寫進事實表；引擎失敗不影響解說，但要標明沒有驗證。
+  clearReasonProbeCache()
   const failing = await run(opening, [{ text: opening.goodAnswer! }], {
-    adapter: { probeIdeas: async () => { throw new Error('engine crashed') } }
+    adapter: { evaluateLine: async () => { throw new Error('engine crashed') } }
   })
-  assert.equal(failing.result?.answerKind, 'ai', 'a failed key-move check never blocks the explanation')
-  assert.doesNotMatch(failing.provider.requests[0].prompt, /關鍵著法檢查/)
+  assert.equal(failing.result?.answerKind, 'ai', 'a failed reason check never blocks the explanation')
+  assert.doesNotMatch(failing.provider.requests[0].prompt, /化解威脅|準備後續/)
 
-  const probeCalls: unknown[] = []
-  const probingAdapter = {
-    probeIdeas: async (input: unknown) => {
-      probeCalls.push(input)
-      // 對手的威脅：假如紅方先不走，黑方炮8進7（炮打馬）。
-      return {
-        opponentThreat: {
-          startFen: 'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR b - - 0 1',
-          moves: ['h7h0']
-        }
-      }
+  // 用真引擎錄下的探測結果重播（老師題 3：馬8進9 沒處理炮五進四）。
+  const recorded = (JSON.parse(
+    readFileSync(new URL('../../fixtures/explain-v2/reason-probes.json', import.meta.url), 'utf8')
+  ) as Array<{ id: string; positionFen: string; bestMove: string; probes: ReasonProbes }>)
+    .find((item) => item.id === 'open-1-empty-center-cannon')!
+  const lines = [
+    recorded.probes.best, recorded.probes.threat, recorded.probes.threatAfterBest, recorded.probes.followUp,
+    recorded.probes.followUpNow,
+    ...recorded.probes.compared.flatMap((item) => [item.after, item.withThreat, item.replyAfterBest])
+  ].filter((line) => line !== undefined)
+  const asked: string[] = []
+  const replay: LineEvaluator = {
+    evaluateLine: async (request) => {
+      asked.push([request.startFen, ...request.prefix].join(' '))
+      return lines.find((line) =>
+        line.startFen === request.startFen &&
+        line.prefixLength === request.prefix.length &&
+        request.prefix.every((move, index) => line.moves[index] === move)
+      ) ?? null
     }
   }
-  const probed = await run(opening, [{ text: opening.goodAnswer! }], { adapter: probingAdapter })
-  assert.equal(probed.result?.answerKind, 'ai')
-  assert.equal(probeCalls.length, 1)
-  assert.deepEqual(probeCalls[0], {
-    positionFen: opening.analysis.positionFen,
-    bestMove: 'h2e2',
-    bestLine: opening.analysis.principalVariation,
-    userLine: opening.analysis.userMovePrincipalVariation
-  })
-  assert.match(probed.provider.requests[0].prompt, /關鍵著法檢查/)
-  assert.match(probed.provider.requests[0].prompt, /對手的威脅（假如紅方這手先不走、讓黑方先走）/)
-  assert.match(probed.provider.requests[0].prompt, /黑 炮8進7：吃紅二路馬[^\n]*← 關鍵/)
-  assert.match(probed.provider.requests[0].systemPrompt ?? '', /標「關鍵」的那一手/)
-  assert.ok(probed.progress.some((message) => /關鍵著法/.test(message)))
-  const again = await run(opening, [{ text: opening.goodAnswer! }], { adapter: probingAdapter })
-  assert.equal(probeCalls.length, 1, 'the same position reuses the earlier key-move checks')
-  assert.match(again.provider.requests[0].prompt, /關鍵著法檢查/)
+  const teacherCase: FixtureCase = {
+    id: 'teacher-open-1',
+    mode: 'question',
+    language: 'zh-TW',
+    question: '這步可不可以走？',
+    analysis: {
+      ...opening.analysis,
+      positionFen: recorded.positionFen,
+      sideToMove: 'black',
+      bestMove: recorded.bestMove,
+      principalVariation: recorded.probes.best!.moves,
+      userMove: 'h9i7',
+      userMovePrincipalVariation: recorded.probes.compared[0].after!.moves,
+      candidateMoves: []
+    }
+  }
+  const answer = '**馬8進9 不好：紅方可以炮五進四吃掉中卒，形成空頭炮；先走馬8進7，炮五進四就會被馬7進5吃掉。**'
+  clearReasonProbeCache()
+  const verified = await run(teacherCase, [{ text: answer }], { adapter: replay })
+  assert.equal(verified.result?.answerKind, 'ai', JSON.stringify(verified.traces.at(-1)?.firstHardErrors))
+  const verifiedPrompt = verified.provider.requests[0].prompt
+  assert.match(verifiedPrompt, /化解威脅：黑方這手如果不處理，紅方就有 炮五進四 吃黑中卒，形成空頭炮/)
+  assert.match(verifiedPrompt, /- 馬8進9（棋手走的）：比首選差/)
+  assert.ok(verified.progress.some((message) => /逐條驗證理由/.test(message)))
+  assert.equal(verified.traces.at(-1)?.engineRounds, 2)
+  // 同一局面再問一次：理由沿用同一批證據，不重新問引擎，前後答案的依據才會一致（老師：每次答案不同）。
+  const askedOnce = asked.length
+  assert.ok(askedOnce > 0)
+  const again = await run(teacherCase, [{ text: answer }], { adapter: replay })
+  assert.equal(asked.length, askedOnce)
+  assert.equal(again.provider.requests[0].prompt, verifiedPrompt)
 
   // 串流到一半服務回報錯誤（例如 server_error）：重試一次仍失敗 → 摘要原因附上「回答到一半中斷」與服務代碼，
   // 診斷紀錄也記下代碼；同一句「模型暫時無法回應」底下是哪一種失敗，截圖就看得出來。

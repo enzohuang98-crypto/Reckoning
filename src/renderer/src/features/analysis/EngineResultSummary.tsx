@@ -1,4 +1,13 @@
+import type { PieceColor } from '@shared/types/BoardState'
+import type { TablebaseVerdict } from '@shared/types/EngineAnalysis'
 import type { EngineAnalysisResultPayload } from '@shared/types/ipc'
+
+/** 殘局庫的結論是輪走方視角，畫面直接說哪一方必勝。 */
+function tablebaseLabel(verdict: TablebaseVerdict, sideToMove: PieceColor): string {
+  if (verdict.result === 'draw') return `必和（${verdict.source}）`
+  const winner = (verdict.result === 'win') === (sideToMove === 'red') ? '紅方' : '黑方'
+  return `${winner}必勝（${verdict.source}）`
+}
 
 interface Props {
   result: EngineAnalysisResultPayload
@@ -30,6 +39,12 @@ export function EngineResultSummary({ result, compact = false }: Props): JSX.Ele
           )}
         </div>
       </div>
+
+      {analysis.tablebase && (
+        <div className="engine-status ok">
+          {tablebaseLabel(analysis.tablebase, analysis.sideToMove)}
+        </div>
+      )}
 
       {analysisWarning &&
         (compact ? (

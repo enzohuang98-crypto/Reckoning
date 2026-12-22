@@ -86,30 +86,77 @@ export interface EngineRawAnalysis {
 }
 
 /**
+ * 解說前另外問引擎的一條線：從 startFen 走完前 prefixLength 手之後，引擎的評分與它接著想走的著法。
+ * evaluation 已由 PikafishAdapter 換成「解說局面輪走方」的視角（單位：兵；同 comparableValue），
+ * 不同起始局面、不同輪走方的線可以直接相減比較。moves 全部確認合法。
+ */
+export interface ProbedLine {
+  startFen: string
+  moves: string[]
+  prefixLength: number
+  evaluation: number | null
+}
+
+/** 一步要和首選比較的著法（棋手的實戰步，或問題裡寫的著法）。 */
+export interface ComparedMoveProbe {
+  move: string
+  /** 走這一步之後。 */
+  after?: ProbedLine
+  /** 走這一步之後，對手照走它原本的威脅（threat 的第一手）。 */
+  withThreat?: ProbedLine
+  /** 先走首選，對手仍照這一步之後的應法走（after 的第二手）：看那個應法還有沒有用。 */
+  replyAfterBest?: ProbedLine
+}
+
+/** 同一個守子（將帥、仕相）的其他走法：說明首選為什麼走這個方向。 */
+export interface SiblingProbe {
+  move: string
+  /** 這樣走會讓對手有、首選不會有的將軍（吃不掉將軍的子）。 */
+  check: string
+  after?: ProbedLine
+}
+
+/**
+ * 驗證「首選好在哪、實戰差在哪」所需的引擎探測（見 reasonProbes.ts 的規劃與 verifiedReasons.ts 的判斷）。
+ * 任何一條缺少時，需要它當證據的理由就不成立，不會用猜的補上。
+ */
+export interface ReasonProbes {
+  /** 首選之後。 */
+  best?: ProbedLine
+  /** 輪走方這手先不走，對手最想走什麼。 */
+  threat?: ProbedLine
+  /** 首選之後，對手仍照走那個威脅。 */
+  threatAfterBest?: ProbedLine
+  /** 首選之後對手不理會，輪走方最想接什麼。 */
+  followUp?: ProbedLine
+  /** 不走首選，現在就直接走那個後續。 */
+  followUpNow?: ProbedLine
+  compared: ComparedMoveProbe[]
+  siblings: SiblingProbe[]
+}
+
+/** 殘局庫結果（分析局面輪走方視角）。 */
+export type TablebaseResult = 'win' | 'draw' | 'loss'
+
+export interface TablebaseMove {
+  move: string
+  result: TablebaseResult
+  /** 到終局的手數（雙方各走一次算兩手）；和棋為 0。 */
+  plies: number
+}
+
+/** 雲庫殘局庫對目前局面的結論；只有查到殘局庫（確定勝和負）的結果才會有。 */
+export interface TablebaseVerdict {
+  source: string
+  result: TablebaseResult
+  plies: number
+  moves: TablebaseMove[]
+}
+
+/**
  * 引擎分析結果（§2.6.3）。
  * 所有 evaluation 欄位皆為「原局面行棋方視角」（§2.15.8、附錄 A.3）。
  */
-/**
- * 「關鍵著法檢查」的一條假設線：程式另外問引擎的「如果…」，不是引擎主線。
- * startFen 是這條線的起始局面（「先不走一手」的檢查會把輪走方換成對手）；moves 都已確認合法。
- */
-export interface IdeaProbeLine {
-  startFen: string
-  moves: string[]
-}
-
-/**
- * 解說前另外問引擎的三個問題（每盤都問，找出主線看不到的關鍵著法）：
- * - opponentThreat：輪走方這手先不走、讓對手先走，對手最想走什麼（對手的威脅）。
- * - sameReply：首選之後，對手仍照棋手線上的同一應著走，引擎怎麼接（首選的走法順序好在哪）。
- * - bestThreat：首選之後對手不理會、輪走方再走一步，首選想做什麼（首選的威脅）。
- */
-export interface IdeaProbes {
-  opponentThreat?: IdeaProbeLine
-  sameReply?: IdeaProbeLine
-  bestThreat?: IdeaProbeLine
-}
-
 export interface EngineAnalysis {
   positionFen: string
   sideToMove: PieceColor
@@ -141,6 +188,8 @@ export interface EngineAnalysis {
   warnings: string[]
   engineId?: string
   engineName: string
+  /** 雲庫殘局庫的確定結果；有值時 bestMove 與評估已改以它為準。 */
+  tablebase?: TablebaseVerdict
   /** 原始協定輸出只供使用者檢視與除錯，不參與評分或 AI prompt。 */
   rawAnalysis?: EngineRawAnalysis
 }

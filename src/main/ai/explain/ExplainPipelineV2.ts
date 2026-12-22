@@ -9,7 +9,7 @@
 import { randomUUID } from 'node:crypto'
 import type { AIProvider, TokenUsage } from '@shared/types/AIProviderTypes'
 import type { AIExplanationRequest, ExplanationLanguage } from '@shared/types/AIExplanationTypes'
-import type { EngineAnalysis, IdeaProbes } from '@shared/types/EngineAnalysis'
+import type { ReasonProbes } from '@shared/types/EngineAnalysis'
 import type {
   ExplainAttemptTrace,
   ExplanationAnswerKind,
@@ -33,9 +33,6 @@ import { AIHttpError, describeAIExecutionError } from '../http'
 import type { PreparedExplanationExecution } from '../prepareExplanationExecution'
 import {
   CALL_TIMEOUT_MS,
-  ENSURE_LINES_ENGINE_MS,
-  IDEA_PROBE_DEADLINE_MS,
-  IDEA_PROBE_ENGINE_MS,
   MAX_CALLS,
   MIN_RETRY_WINDOW_MS,
   RATE_LIMIT_DEFAULT_WAIT_MS,
@@ -44,6 +41,7 @@ import {
   VISIBLE_TOKENS
 } from './budget'
 import { buildPromptV2, type ExplainMode } from './promptV2'
+import { researchReasons } from './reasonResearch'
 import { buildRepairPrompt } from './repairPrompt'
 import { isCertificateErrorCode } from '@shared/logic/ai/networkErrorCodes'
 
@@ -122,9 +120,9 @@ export function classifyModelFailure(error: unknown): FailureClass {
 
 /** 回答因太長被截斷後重試時附在 prompt 最後。 */
 const SHORTER_NOTE: Record<ExplanationLanguage, string> = {
-  'zh-TW': '【注意】上一次的回答太長，寫到一半被截斷。這次要更精簡：每段最多 2 句，全部寫完，不要停在一半。',
-  'zh-CN': '【注意】上一次的回答太长，写到一半被截断。这次要更精简：每段最多 2 句，全部写完，不要停在一半。',
-  en: '[Note] The previous answer was too long and got cut off. Be more concise this time: at most 2 sentences per part, and finish the whole answer.'
+  'zh-TW': '【注意】上一次的回答太長，寫到一半被截斷。這次要更精簡：每點最多 2 句，全部寫完，不要停在一半。',
+  'zh-CN': '【注意】上一次的回答太长，写到一半被截断。这次要更精简：每点最多 2 句，全部写完，不要停在一半。',
+  en: '[Note] The previous answer was too long and got cut off. Be more concise this time: at most 2 sentences per point, and finish the whole answer.'
 }
 
 const FAILURE_REASON: Record<
@@ -137,7 +135,7 @@ const FAILURE_REASON: Record<
   'zh-TW': {
     check: '回答與引擎事實不符',
     unknownMove: '回答提到引擎資料以外的著法',
-    format: '回答格式不符（缺段落或含內部格式）',
+    format: '回答含有內部格式',
     side: '回答把輪到哪一方走說錯了',
     unavailable: '模型暫時無法回應',
     timeout: '模型超過時間沒有回答',
@@ -148,7 +146,7 @@ const FAILURE_REASON: Record<
   'zh-CN': {
     check: '回答与引擎事实不符',
     unknownMove: '回答提到引擎数据以外的着法',
-    format: '回答格式不符（缺段落或含内部格式）',
+    format: '回答含有内部格式',
     side: '回答把轮到哪一方走说错了',
     unavailable: '模型暂时无法回应',
     timeout: '模型超过时间没有回答',
@@ -159,7 +157,7 @@ const FAILURE_REASON: Record<
   en: {
     check: 'the answer contradicted the engine facts',
     unknownMove: 'the answer mentioned moves that are not in the engine data',
-    format: 'the answer was missing sections or contained internal formatting',
+    format: 'the answer contained internal formatting',
     side: 'the answer got the side to move wrong',
     unavailable: 'the model is temporarily unavailable',
     timeout: 'the model took too long',
@@ -253,7 +251,7 @@ function isAbortError(error: unknown): boolean {
 
 function modeFor(execution: PreparedExplanationExecution): ExplainMode {
   if (execution.answerStrategy === 'conversation-follow-up') return 'question'
-  return execution.effective.attachedMove ? 'move' : 'position'
+  return execution.answerStrategy === 'move-comparison' ? 'move' : 'position'
 }
 
 function addUsage(total: TokenUsage | undefined, next: TokenUsage | undefined): TokenUsage | undefined {
@@ -268,96 +266,31 @@ function addUsage(total: TokenUsage | undefined, next: TokenUsage | undefined): 
 }
 
 /**
- * 主線太短時補算一次引擎（最多約 5 秒），讓事實表有東西可講；
- * 失敗或沒有引擎時沿用原本的分析，不擋解說。不修改 v1 的同名邏輯。
+ * 理由驗證：另外問引擎「不走首選會怎樣」，只有通過的理由才會進事實表（見 reasonResearch.ts）。
+ * 沒有引擎時回傳 undefined，事實表會寫明這次沒有驗證、不列理由。
  */
-async function ensureMinimumLines(
+async function verifyWithEngine(
+  execution: PreparedExplanationExecution,
   session: AnalysisSession,
-  attachedMove: string | undefined,
-  engineId: string | undefined,
   registry: EngineRegistryService,
   signal: AbortSignal
-): Promise<{ analysis: EngineAnalysis; engineRounds: number }> {
+): Promise<{ probes?: ReasonProbes; engineRounds: number }> {
+  const engineId =
+    execution.effective.engineId ?? session.primaryEngineId ?? registry.list().activeEngineId ?? undefined
+  const adapter = engineId ? registry.getAdapter(engineId) : null
+  if (!engineId || !adapter) return { engineRounds: 0 }
   const analysis = session.engineAnalysis
-  const userLineTooShort =
-    attachedMove !== undefined &&
-    (analysis.userMove !== attachedMove ||
-      (attachedMove !== analysis.bestMove &&
-        (analysis.userMovePrincipalVariation?.length ?? 0) < 3))
-  if ((analysis.principalVariation?.length ?? 0) >= 2 && !userLineTooShort) {
-    return { analysis, engineRounds: 0 }
-  }
-  const resolvedEngineId =
-    engineId ?? session.primaryEngineId ?? registry.list().activeEngineId ?? undefined
-  const adapter = resolvedEngineId ? registry.getAdapter(resolvedEngineId) : null
-  if (!adapter) return { analysis, engineRounds: 0 }
-  try {
-    const refreshed = await adapter.analyzePosition(
-      { positionFen: session.positionFen, userMove: attachedMove },
-      {
-        rootAnalysisMovetimeMs: ENSURE_LINES_ENGINE_MS,
-        userMoveEvalMovetimeMs: ENSURE_LINES_ENGINE_MS,
-        multiPv: 3
-      },
-      { signal }
-    )
-    return { analysis: refreshed, engineRounds: 1 }
-  } catch (error) {
-    if (signal.aborted || isAbortError(error)) throw error
-    return { analysis, engineRounds: 1 }
-  }
-}
-
-/** 同一局面、首選與棋手著法的關鍵著法檢查只算一次，追問直接沿用。 */
-const ideaProbeCache = new Map<string, IdeaProbes>()
-const IDEA_PROBE_CACHE_LIMIT = 20
-
-/**
- * 關鍵著法檢查：把主線看不到的「如果…」另外問引擎（對手的威脅、對手照樣應著、首選的威脅），
- * 讓事實表能點出真正關鍵的那一手。盡力而為：沒有引擎、逾時或失敗就不附，解說照常進行；
- * 只有使用者取消才往外丟。
- */
-async function findKeyIdeas(
-  analysis: EngineAnalysis,
-  session: AnalysisSession,
-  engineId: string | undefined,
-  registry: EngineRegistryService,
-  signal: AbortSignal
-): Promise<{ probes?: IdeaProbes; engineRounds: number }> {
-  const key = [analysis.positionFen, analysis.bestMove, analysis.userMove ?? ''].join('|')
-  const cached = ideaProbeCache.get(key)
-  if (cached) return { probes: cached, engineRounds: 0 }
-  const resolvedEngineId =
-    engineId ?? session.primaryEngineId ?? registry.list().activeEngineId ?? undefined
-  const adapter = resolvedEngineId ? registry.getAdapter(resolvedEngineId) : null
-  if (!adapter) return { engineRounds: 0 }
-  const controller = new AbortController()
-  const forwardAbort = (): void => controller.abort()
-  signal.addEventListener('abort', forwardAbort, { once: true })
-  const timer = setTimeout(() => controller.abort(), IDEA_PROBE_DEADLINE_MS)
-  try {
-    const probes = await adapter.probeIdeas(
-      {
-        positionFen: analysis.positionFen,
-        bestMove: analysis.bestMove,
-        bestLine: analysis.principalVariation,
-        userLine: analysis.userMove ? analysis.userMovePrincipalVariation : undefined
-      },
-      { movetimeMs: IDEA_PROBE_ENGINE_MS, signal: controller.signal }
-    )
-    if (ideaProbeCache.size >= IDEA_PROBE_CACHE_LIMIT) {
-      const oldest = ideaProbeCache.keys().next().value
-      if (oldest !== undefined) ideaProbeCache.delete(oldest)
-    }
-    ideaProbeCache.set(key, probes)
-    return { probes, engineRounds: 1 }
-  } catch (error) {
-    if (signal.aborted) throw error
-    return { engineRounds: 1 }
-  } finally {
-    clearTimeout(timer)
-    signal.removeEventListener('abort', forwardAbort)
-  }
+  return researchReasons(
+    adapter,
+    engineId,
+    {
+      positionFen: analysis.positionFen,
+      bestMove: analysis.bestMove,
+      comparedMoves: execution.effective.comparedMoves,
+      perspective: analysis.sideToMove
+    },
+    signal
+  )
 }
 
 export async function runExplainPipelineV2(
@@ -468,33 +401,16 @@ export async function runExplainPipelineV2(
       }
     }
 
-    const ensured = await ensureMinimumLines(
-      session,
-      payload.attachedMove,
-      payload.engineId,
-      deps.registry,
-      deps.signal
-    )
-    engineRounds += ensured.engineRounds
-    if (ensured.engineRounds > 0) progress('engine_research', '主線太短，已補算一次引擎。')
+    progress('engine_research', '正在用引擎逐條驗證理由：對手的威脅、首選之後的手段、實戰差在哪。')
+    const research = await verifyWithEngine(execution, session, deps.registry, deps.signal)
+    engineRounds += research.engineRounds
     throwIfAborted()
 
-    progress('engine_research', '正在找這局的關鍵著法：對手的威脅、對手照樣走會怎樣、首選的威脅。')
-    const ideas = await findKeyIdeas(
-      ensured.analysis,
-      session,
-      payload.engineId,
-      deps.registry,
-      deps.signal
-    )
-    engineRounds += ideas.engineRounds
-    throwIfAborted()
-
-    const comparison =
-      session.moveComparison.userMove === ensured.analysis.userMove
-        ? session.moveComparison
-        : null
-    const facts: ExplanationFacts = buildExplanationFacts(ensured.analysis, comparison, ideas.probes)
+    const facts: ExplanationFacts = buildExplanationFacts(session.engineAnalysis, session.moveComparison, {
+      probes: research.probes,
+      comparedMoves: payload.comparedMoves,
+      userMove: payload.attachedMove
+    })
     const factsText = formatFactsForPrompt(facts, language)
     const prompt = buildPromptV2({
       mode,

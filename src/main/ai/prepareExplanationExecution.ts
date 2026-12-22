@@ -7,7 +7,7 @@ import type {
 import { EXPLANATION_EXECUTION_SEMANTICS_VERSION } from '@shared/types/Harness'
 import type { GenerateExplanationStartPayload } from '@shared/types/ipc'
 import { parseFen } from '@shared/logic/board/fen'
-import { findQuestionMove } from '@shared/logic/ai/questionMove'
+import { findQuestionMoves } from '@shared/logic/ai/questionMove'
 import type { AnalysisSession } from '../storage/AnalysisSessionStore'
 
 const PREPARED_EXECUTION = Symbol('PreparedExplanationExecution')
@@ -29,7 +29,10 @@ export interface EffectiveExplanationInput {
   readonly language: GenerateExplanationStartPayload['language']
   readonly conversationHistory: readonly ConversationMessage[]
   readonly followUpQuestion?: string
+  /** 棋手的著法（實戰或畫面上選的）。 */
   readonly attachedMove?: string
+  /** 要和首選比較的著法（不含首選）。 */
+  readonly comparedMoves: readonly string[]
   readonly userMoveReason?: string
   readonly answerMode: HarnessAnswerMode
   readonly engineId?: string
@@ -63,7 +66,7 @@ function freezeDeep<T>(value: T): T {
 function ordinaryStrategy(
   question: string | undefined,
   history: readonly ConversationMessage[],
-  attachedMove: string | undefined
+  hasMove: boolean
 ): ExplanationAnswerStrategy {
   const focusedQuestion = question?.trim() ?? ''
   const asksOverview =
@@ -74,7 +77,36 @@ function ordinaryStrategy(
   if (focusedQuestion && (history.length > 0 || !asksOverview)) {
     return 'conversation-follow-up'
   }
-  return attachedMove ? 'move-comparison' : 'position-explanation'
+  return hasMove ? 'move-comparison' : 'position-explanation'
+}
+
+/**
+ * 決定這次要解釋哪些著法。
+ * - 問題裡寫了首選以外的著法：比較的就是那幾步（可以一次兩三步，例如「車八平六跟車八進五」）。
+ * - 問題只提到首選，或沒寫著法：比較棋手的實戰步。以前問「為什麼要走（首選）？」會把實戰步蓋掉，
+ *   解說就完全沒講到實戰差在哪。
+ */
+function resolveMoves(
+  payload: GenerateExplanationStartPayload,
+  session: AnalysisSession,
+  question: string | undefined
+): { attachedMove?: string; comparedMoves: string[] } {
+  const bestMove = session.engineAnalysis.bestMove
+  const played = payload.attachedMove ?? session.userMove ?? session.engineAnalysis.userMove
+  const parsed = question ? parseFen(session.positionFen) : null
+  const mentioned = question && parsed?.valid ? findQuestionMoves(parsed.board, question) : []
+  const others = mentioned.filter((move) => move !== bestMove)
+  if (others.length > 0) {
+    // 實戰步也在問題裡時它仍是「棋手走的」；否則這次談的是假設的著法。
+    return {
+      ...(played && others.includes(played) ? { attachedMove: played } : {}),
+      comparedMoves: others
+    }
+  }
+  return {
+    ...(played ? { attachedMove: played } : {}),
+    comparedMoves: played && played !== bestMove ? [played] : []
+  }
 }
 
 export function prepareExplanationExecution(
@@ -85,17 +117,12 @@ export function prepareExplanationExecution(
   const session = cloneAndFreeze(authoritativeSession)
   const sourceHistory = cloneAndFreeze(validatedPayload.conversationHistory ?? [])
   const question = validatedPayload.followUpQuestion
-  // 棋手在問題裡直接寫了一步（「為什麼要走炮二平五？」）：分析問題裡的那一步。
-  // 問的就是那一步，所以優先於「你的走法」或棋譜上選到的著法；問題沒寫著法時照舊。
-  const parsedPosition = question ? parseFen(authoritativeSession.positionFen) : null
-  const questionMove =
-    question && parsedPosition?.valid ? findQuestionMove(parsedPosition.board, question) : undefined
-  const attachedMove =
-    questionMove ??
-    validatedPayload.attachedMove ??
-    authoritativeSession.userMove ??
-    authoritativeSession.engineAnalysis.userMove
-  const answerStrategy = ordinaryStrategy(question, sourceHistory, attachedMove)
+  const { attachedMove, comparedMoves } = resolveMoves(validatedPayload, authoritativeSession, question)
+  const answerStrategy = ordinaryStrategy(
+    question,
+    sourceHistory,
+    attachedMove !== undefined || comparedMoves.length > 0
+  )
 
   const effective = cloneAndFreeze({
     requestId: validatedPayload.requestId,
@@ -109,6 +136,7 @@ export function prepareExplanationExecution(
     conversationHistory: sourceHistory,
     ...(question ? { followUpQuestion: question } : {}),
     ...(attachedMove ? { attachedMove } : {}),
+    comparedMoves,
     ...(validatedPayload.userMoveReason
       ? { userMoveReason: validatedPayload.userMoveReason }
       : {}),

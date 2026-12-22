@@ -248,6 +248,9 @@ export function validateAnalyzePositionPayload(value: unknown): AnalyzePositionS
   ) {
     throw new SecurityValidationError('分析參數超出允許範圍。', 'invalid_analysis_config')
   }
+  if (value.useEndgameCloud !== undefined && typeof value.useEndgameCloud !== 'boolean') {
+    throw new SecurityValidationError('雲庫設定格式無效。', 'invalid_analysis_config')
+  }
 
   return {
     requestId,
@@ -258,7 +261,9 @@ export function validateAnalyzePositionPayload(value: unknown): AnalyzePositionS
       rootAnalysisMovetimeMs: rootAnalysisMovetimeMs as number,
       userMoveEvalMovetimeMs: userMoveEvalMovetimeMs as number,
       multiPv: multiPv as number
-    }
+    },
+    // 沒有明確開啟就不對外送局面。
+    useEndgameCloud: value.useEndgameCloud === true
   }
 }
 

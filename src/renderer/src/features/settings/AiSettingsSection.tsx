@@ -4,12 +4,22 @@ import {
   type AIModelInfo
 } from '@shared/types/AIProviderTypes'
 import type { SecretStatus } from '@shared/types/ipc'
+import type { UserLevel } from '@shared/types/Settings'
 import {
   AiConnectionStatus,
   type AiConnectionStage
 } from './AiConnectionStatus'
 
+const USER_LEVEL_OPTIONS: ReadonlyArray<{ value: UserLevel; label: string; hint: string }> = [
+  { value: 'basic', label: '初學', hint: '說清楚是哪個子吃哪個子，術語會補一句白話。' },
+  { value: 'intermediate', label: '會下棋', hint: '不解釋「不理會就會被吃」這種一看就知道的事。' },
+  { value: 'advanced', label: '棋力高', hint: '直接用術語，只講關鍵著法與結論。' }
+]
+
 interface Props {
+  /** 解說要講多細；一般設定，不是金鑰。 */
+  userLevel?: UserLevel
+  onUserLevelChange?: (level: UserLevel) => void
   apiKey: string
   onApiKeyChange: (value: string) => void
   secretStatus: SecretStatus
@@ -33,6 +43,8 @@ interface Props {
 }
 
 export function AiSettingsSection({
+  userLevel,
+  onUserLevelChange,
   apiKey,
   onApiKeyChange,
   secretStatus,
@@ -278,6 +290,34 @@ export function AiSettingsSection({
           </div>
         )}
       </section>
+
+      {userLevel && onUserLevelChange && (
+        <section className="card">
+          <div className="section-heading">
+            <div>
+              <span className="eyebrow">EXPLANATION LEVEL</span>
+              <h3>解說程度</h3>
+            </div>
+          </div>
+          <div className="user-level-options" role="radiogroup" aria-label="解說程度">
+            {USER_LEVEL_OPTIONS.map((option) => (
+              <label key={option.value} className="user-level-option">
+                <input
+                  type="radio"
+                  name="user-level"
+                  value={option.value}
+                  checked={userLevel === option.value}
+                  onChange={() => onUserLevelChange(option.value)}
+                />
+                <span>
+                  <b>{option.label}</b>
+                  <span className="muted small">{option.hint}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   )
 }

@@ -138,33 +138,54 @@ async function main(): Promise<void> {
   )
   assert.equal(positionQuestion.answerStrategy, 'conversation-follow-up')
 
-  // 問題裡直接寫了一步：分析那一步（優先於表單或局面先前選的著法），問題沒寫著法時照舊。
+  // 問題裡寫了首選以外的著法：比較那幾步（優先於表單或局面先前選的著法）；那是假設的著法，不算棋手走的。
   const noMoveSession = { ...mutableSession, userMove: undefined, engineAnalysis: { ...mutableSession.engineAnalysis, userMove: undefined } }
   const typedMove = prepareExplanationExecution(
     { ...mutablePayload, attachedMove: undefined, followUpQuestion: '為什麼要走馬八進七？' },
     noMoveSession,
     'gpt-5.6-sol'
   )
-  assert.equal(typedMove.effective.attachedMove, 'b0c2')
+  assert.deepEqual([typedMove.effective.attachedMove, typedMove.effective.comparedMoves], [undefined, ['b0c2']])
   assert.equal(typedMove.answerStrategy, 'conversation-follow-up')
   const overridesSelection = prepareExplanationExecution(
     { ...mutablePayload, followUpQuestion: '那马八进七呢？' },
     mutableSession,
     'gpt-5.6-sol'
   )
-  assert.equal(overridesSelection.effective.attachedMove, 'b0c2')
+  assert.deepEqual([overridesSelection.effective.attachedMove, overridesSelection.effective.comparedMoves], [undefined, ['b0c2']])
+  // 老師 2026-11-07：「車八平六跟車八進五的差別」要能比；兩步都在問題裡時一起比，實戰步仍標為棋手走的。
+  const comparesTwo = prepareExplanationExecution(
+    { ...mutablePayload, followUpQuestion: '炮二平五跟馬八進七差在哪？' },
+    mutableSession,
+    'gpt-5.6-sol'
+  )
+  assert.deepEqual([comparesTwo.effective.attachedMove, comparesTwo.effective.comparedMoves], ['h2e2', ['h2e2', 'b0c2']])
+  // 只問首選好在哪：仍要比較實戰步，不能把它蓋掉（老師：為什麼我走的比較差，要預設就講）。
+  const asksBest = prepareExplanationExecution(
+    { ...mutablePayload, followUpQuestion: '為什麼要走車九進一？' },
+    mutableSession,
+    'gpt-5.6-sol'
+  )
+  assert.deepEqual([asksBest.effective.attachedMove, asksBest.effective.comparedMoves], ['h2e2', ['h2e2']])
+  // 棋手走的就是首選：沒有東西要比。
+  const playedBest = prepareExplanationExecution(
+    { ...mutablePayload, attachedMove: 'a0a1' },
+    mutableSession,
+    'gpt-5.6-sol'
+  )
+  assert.deepEqual([playedBest.effective.attachedMove, playedBest.effective.comparedMoves], ['a0a1', []])
   const keepsSelection = prepareExplanationExecution(
     { ...mutablePayload, followUpQuestion: '這步為什麼不好？' },
     mutableSession,
     'gpt-5.6-sol'
   )
-  assert.equal(keepsSelection.effective.attachedMove, ordinaryCase.attachedMove)
+  assert.deepEqual([keepsSelection.effective.attachedMove, keepsSelection.effective.comparedMoves], [ordinaryCase.attachedMove, [ordinaryCase.attachedMove]])
   const illegalTyped = prepareExplanationExecution(
     { ...mutablePayload, attachedMove: undefined, followUpQuestion: '為什麼不走車一進九？' },
     noMoveSession,
     'gpt-5.6-sol'
   )
-  assert.equal(illegalTyped.effective.attachedMove, undefined)
+  assert.deepEqual([illegalTyped.effective.attachedMove, illegalTyped.effective.comparedMoves], [undefined, []])
 
   const ordinaryFollowUpPayload = payloadFor(ordinaryCase)
   const ordinaryFollowUp = prepareExplanationExecution(
