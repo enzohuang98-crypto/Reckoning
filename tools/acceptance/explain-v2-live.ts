@@ -30,6 +30,7 @@ import type { AIProvider } from '../../src/shared/types/AIProviderTypes'
 import type { EngineAnalysis } from '../../src/shared/types/EngineAnalysis'
 import type { HarnessTrace } from '../../src/shared/types/Harness'
 import type { AnalysisSession } from '../../src/main/storage/AnalysisSessionStore'
+import type { PikafishAdapter } from '../../src/main/engine/PikafishAdapter'
 import { resolveLocalReviewPath } from './openrouter-smoke'
 import { trustSystemCertificates } from '../../src/main/security/SystemCertificates'
 
@@ -134,7 +135,14 @@ function sessionFor(fixture: LiveCase): AnalysisSession {
 export async function runLiveCase(
   fixture: LiveCase,
   model: string,
-  deps: { provider: AIProvider; apiKey: string; backupModels?: string[]; providerId?: 'openrouter' | 'gemini' }
+  deps: {
+    provider: AIProvider
+    apiKey: string
+    backupModels?: string[]
+    providerId?: 'openrouter' | 'gemini'
+    /** 有給就用真的引擎跑關鍵著法檢查（teacher-review-live.ts）；沒給時只用題目內附的引擎資料。 */
+    adapter?: PikafishAdapter
+  }
 ): Promise<LiveRow> {
   const traces: HarnessTrace[] = []
   const started = Date.now()
@@ -159,7 +167,10 @@ export async function runLiveCase(
     const result = await runExplainPipelineV2(execution, {
       provider: deps.provider,
       apiKey: deps.apiKey,
-      registry: { list: () => ({ installations: [], activeEngineId: null }), getAdapter: () => null } as never,
+      registry: {
+        list: () => ({ installations: [], activeEngineId: null }),
+        getAdapter: () => deps.adapter ?? null
+      } as never,
       traceStore: { save: (trace: HarnessTrace) => traces.push(trace) } as never,
       signal: new AbortController().signal,
       onProgress: () => undefined,
