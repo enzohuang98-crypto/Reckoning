@@ -212,27 +212,47 @@ export async function fetchAiResponseBounded(
   }
 
   const reader = response.body.getReader()
+  // fetch 只用弱參照把 signal 接到回應本體；這裡把 response 換成新的包裝後，原物件可能被回收，
+  // 之後的取消與閒置逾時就停不下讀取（會卡到底層 300 秒逾時）。所以自己把 signal 接到包裝後的串流。
+  const signal = init?.signal
+  let onAbort: (() => void) | undefined
+  const detach = (): void => {
+    if (onAbort) signal?.removeEventListener('abort', onAbort)
+  }
   let total = 0
   const boundedBody = new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (!signal) return
+      onAbort = () => {
+        controller.error(signal.reason)
+        void reader.cancel(signal.reason).catch(() => undefined)
+      }
+      if (signal.aborted) onAbort()
+      else signal.addEventListener('abort', onAbort, { once: true })
+    },
     async pull(controller) {
       try {
         const { done, value } = await reader.read()
         if (done) {
+          detach()
           controller.close()
           return
         }
         total += value.byteLength
         if (total > maxBytes) {
+          detach()
           await reader.cancel()
           controller.error(new Error('AI 服務回應超過允許大小。'))
           return
         }
         controller.enqueue(value)
       } catch (error) {
+        detach()
         controller.error(error)
       }
     },
     async cancel(reason) {
+      detach()
       await reader.cancel(reason)
     }
   })

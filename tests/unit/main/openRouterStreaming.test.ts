@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { OpenRouterProvider } from '../../../src/main/ai/providers/OpenRouterProvider'
 import {
   AIHttpError,
@@ -196,6 +198,27 @@ async function main(): Promise<void> {
     const { error } = await collect(provider, controller.signal)
     assert.ok(error instanceof Error && error.name === 'AbortError', String(error))
   })
+
+  // 回收記憶體之後取消與閒置逾時仍然有效（fetch 只用弱參照接 signal，曾因此卡到 300 秒）。
+  setFlagsFromString('--expose_gc')
+  const collectGarbage = runInNewContext('gc') as () => void
+  for (const cancelledByUser of [true, false]) {
+    await withStreamServer((res) => {
+      sse(res, { model: MODEL, choices: [{ delta: { content: '開始' } }] })
+    }, async (provider) => {
+      const controller = new AbortController()
+      const sweeps = [60, 90, 120].map((delay) => setTimeout(collectGarbage, delay))
+      if (cancelledByUser) setTimeout(() => controller.abort(), 200)
+      const stuck = new Promise<'stuck'>((resolve) => setTimeout(() => resolve('stuck'), 5_000).unref())
+      const result = await Promise.race([collect(provider, controller.signal), stuck])
+      sweeps.forEach(clearTimeout)
+      assert.notEqual(result, 'stuck', cancelledByUser ? '取消後仍在讀取' : '閒置逾時後仍在讀取')
+      if (result === 'stuck') return
+      const { error } = result
+      if (cancelledByUser) assert.ok(error instanceof Error && error.name === 'AbortError', String(error))
+      else assert.equal(describeAIExecutionError(error).category, 'timeout')
+    }, cancelledByUser ? 30_000 : 200)
+  }
 
   // 串流途中連線被切斷：Node 的 fetch 丟 TypeError，底層代碼在 cause；診斷只帶代碼，不帶原文。
   await withStreamServer((res) => {
