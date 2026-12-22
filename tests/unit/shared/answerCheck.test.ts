@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   checkAnswer,
   extractMentionedMoves,
@@ -7,6 +8,7 @@ import {
 } from '../../../src/shared/logic/ai/AnswerCheck'
 import { buildExplanationFacts } from '../../../src/shared/logic/analysis/ExplanationFacts'
 import { START_FEN } from '../../../src/shared/types/BoardState'
+import type { ReasonProbes } from '../../../src/shared/types/EngineAnalysis'
 import { openingAnalysis, openingComparison } from '../../support/explainFixtures'
 
 const analysis = openingAnalysis()
@@ -71,6 +73,26 @@ assert.ok(codes('炮二平五吃掉中卒。', { mode: 'question' }).includes('H
 assert.ok(!codes('炮二平五沒有吃子，但威脅中卒。', { mode: 'question' }).includes('H5'))
 assert.ok(!codes('炮二平五，接著黑方吃不到東西。', { mode: 'question' }).includes('H5'), 'window stops at the clause break')
 assert.ok(!codes('炮二進七吃馬，車9平8吃回炮。', { mode: 'question', facts: tradeFacts }).includes('H5'), 'real captures pass')
+// 已驗證的威脅「接著要吃」：老師自己就說「防止卒5平6 吃相」，不能當成說錯吃子而白跑一次修正。
+const threatened = (JSON.parse(
+  readFileSync(new URL('../../fixtures/explain-v2/reason-probes.json', import.meta.url), 'utf8')
+) as Array<{ id: string; positionFen: string; bestMove: string; probes: ReasonProbes }>)
+  .find((item) => item.id === 'mid-1-elephant-threat')!
+const threatFacts = buildExplanationFacts(
+  openingAnalysis({
+    positionFen: threatened.positionFen,
+    bestMove: threatened.bestMove,
+    principalVariation: threatened.probes.best!.moves,
+    userMove: undefined,
+    userMovePrincipalVariation: undefined,
+    candidateMoves: []
+  }),
+  null,
+  { probes: threatened.probes }
+)
+assert.deepEqual(codes('**走車一平四是防止黑方卒5平6 吃相。**', { mode: 'question', facts: threatFacts }), [])
+assert.ok(codes('**走車一平四吃掉黑卒。**', { mode: 'question', facts: threatFacts }).includes('H5'))
+
 // 不再要求固定段落：只有一個理由就只講一句，不算缺段落（固定段落會逼模型湊理由）。
 assert.deepEqual(codes('**炮二平五先佔中路，直接對著黑方中卒。**'), [])
 // H7 輪走方

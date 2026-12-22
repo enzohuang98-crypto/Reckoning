@@ -92,6 +92,12 @@ async function main(): Promise<void> {
   await assert.rejects(pending, { name: 'AbortError' })
   assert.equal(stopped, REASON_PROBE_CONCURRENCY)
 
+  // 送出前就取消了：一次都不問引擎。
+  const beforeCancelled = asked.length
+  clearReasonProbeCache()
+  await assert.rejects(researchReasons(evaluator, 'engine-a', target, AbortSignal.abort()), { name: 'AbortError' })
+  assert.equal(asked.length, beforeCancelled)
+
   console.log('reason research tests passed')
 }
 

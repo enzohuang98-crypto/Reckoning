@@ -1,14 +1,14 @@
 /**
  * 老師評測局面的端到端 live 驗收（不納入 npm test）：真的引擎＋真的模型，走和 App 相同的解說管線。
  *
- * explain-v2-live.ts 的題目附的是固定引擎資料、沒有關鍵著法檢查；老師在 2026-11-07 指出的問題
- * 多半出在「程式給模型的事實」，所以這支工具連引擎搜尋、關鍵著法檢查與事實表都重新跑一次，
+ * explain-v2-live.ts 的題目附的是固定引擎資料、不會驗證理由；老師在 2026-11-07 指出的問題
+ * 多半出在「程式給模型的事實」，所以這支工具連引擎搜尋、雲庫、理由驗證與事實表都重新跑一次，
  * 報告同時列出送給模型的完整 prompt 與回答，方便判斷錯誤來自事實還是來自模型。
  *
  * 用法：
  *   OPENROUTER_API_KEY=… npx tsx --tsconfig tsconfig.node.json tools/acceptance/teacher-review-live.ts \
  *     --engine <pikafish 執行檔> --model anthropic/claude-sonnet-5.6 --out teacher-after.md
- * 選項：--cases id1,id2、--facts-only（只跑引擎與事實表，不呼叫模型、不需要金鑰）、--repeat N。
+ * 選項：--fixture <json>（換一份題目，格式同 teacher-2026-11-07.json，teacher 可省略）、--cases id1,id2、--facts-only（只跑引擎與事實表，不呼叫模型、不需要金鑰）、--repeat N。
  * 付費模型會計費；金鑰只從環境變數讀取。輸出只寫入已 gitignore 的 .local-review/。
  */
 
@@ -37,12 +37,13 @@ export interface TeacherCase {
 /** 和 App 預設相同的搜尋設定（Settings.ts）。 */
 const ANALYSIS_CONFIG = { rootAnalysisMovetimeMs: 3_000, userMoveEvalMovetimeMs: 1_000, multiPv: 3 }
 
-export function loadTeacherCases(): TeacherCase[] {
-  const path = resolve(
+export function loadTeacherCases(fixturePath?: string): TeacherCase[] {
+  const path = fixturePath ? resolve(fixturePath) : resolve(
     dirname(fileURLToPath(import.meta.url)),
     '../../tests/fixtures/explain-v2/teacher-2026-11-07.json'
   )
-  return (JSON.parse(readFileSync(path, 'utf8')) as { cases: TeacherCase[] }).cases
+  const { cases } = JSON.parse(readFileSync(path, 'utf8')) as { cases: TeacherCase[] }
+  return cases.map((item) => ({ ...item, teacher: item.teacher ?? [] }))
 }
 
 /** 把送給模型的 prompt 記下來；其他行為完全交給真的 provider。 */
@@ -101,7 +102,7 @@ async function main(): Promise<void> {
   const model = argValue(argv, '--model') ?? 'anthropic/claude-sonnet-5.6'
   const repeat = factsOnly ? 1 : Math.max(1, Number(argValue(argv, '--repeat') ?? 1))
   const wanted = new Set((argValue(argv, '--cases') ?? '').split(',').filter(Boolean))
-  const cases = loadTeacherCases().filter((item) => wanted.size === 0 || wanted.has(item.id))
+  const cases = loadTeacherCases(argValue(argv, '--fixture')).filter((item) => wanted.size === 0 || wanted.has(item.id))
   const sections: string[] = []
   const endgameCloud = new EndgameCloudService()
   for (const teacherCase of cases) {

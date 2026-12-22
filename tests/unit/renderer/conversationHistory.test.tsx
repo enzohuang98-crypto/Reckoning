@@ -46,7 +46,7 @@ const OTHER_FEN = START_FEN.replace(' w ', ' b ')
 type History = ReturnType<typeof useConversationHistory>
 const current: { history: History | null } = { history: null }
 /** 目前顯示的是哪一則；每次重新讀，TypeScript 才不會沿用前一次斷言的結果。 */
-const activeId = (): string | null => current.activeId() ?? null
+const activeId = (): string | null => current.history!.activeConversation?.id ?? null
 let setFen: (fen: string) => void = () => undefined
 let data: AppDataSnapshot = {
   ...EMPTY_APP_DATA,

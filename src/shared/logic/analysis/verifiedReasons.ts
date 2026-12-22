@@ -166,6 +166,23 @@ function evaluationOf(line: ProbedLine | undefined): number | null {
   return typeof line?.evaluation === 'number' && Number.isFinite(line.evaluation) ? line.evaluation : null
 }
 
+/** 首選之後對手照走同一手，效果是不是還在（吃到／捉到同一種子，或照樣將軍）。 */
+function sameEffectAfter(
+  fen: string,
+  bestMove: string,
+  threatMove: string,
+  described: ReasonMove | null
+): boolean {
+  const board = boardAfter(fen, [bestMove])
+  const again = board ? reasonMove(board, threatMove, true) : null
+  if (!described || !again || again.effect.kind !== described.effect.kind) return false
+  if (again.effect.kind === 'checks' || described.effect.kind === 'checks') return true
+  return (
+    again.effect.target.piece === described.effect.target.piece &&
+    again.effect.target.file === described.effect.target.file
+  )
+}
+
 /** 引擎接的下一手是吃子或將軍（有具體反擊，不是等著）。 */
 function forcingReply(line: ProbedLine | undefined): ReasonMove | null {
   const move = continuationOf(line)
@@ -405,10 +422,15 @@ export function verifyReasons(
     // 首選之後這個威脅已經走不出來（被吃掉、被擋住），或走了也不再得利。
     const stillLegal = legalPrefix(target.positionFen, [target.bestMove, threatMove]).length === 2
     const afterwards = evaluationOf(probes.threatAfterBest)
-    const answered = !stillLegal || (afterwards !== null && afterwards >= best - MIN_REASON_PAWNS)
+    const answer = stillLegal ? forcingReply(probes.threatAfterBest) : null
+    // 評分回到正常只是必要條件：還走得出來的威脅，要有具體的反擊，或走出來已經打不到原來的目標。
+    const answered =
+      !stillLegal ||
+      (afterwards !== null &&
+        afterwards >= best - MIN_REASON_PAWNS &&
+        (answer !== null || !sameEffectAfter(target.positionFen, target.bestMove, threatMove, described)))
     if (described && answered) {
       stopped = described
-      const answer = stillLegal ? forcingReply(probes.threatAfterBest) : null
       ranked.push({
         weight: cost,
         reason: { kind: 'stops_threat', threat: described, ...(answer ? { answer } : {}) }

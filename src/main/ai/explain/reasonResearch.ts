@@ -59,7 +59,8 @@ export async function researchReasons(
 
   const controller = new AbortController()
   const forwardAbort = (): void => controller.abort()
-  signal.addEventListener('abort', forwardAbort, { once: true })
+  if (signal.aborted) controller.abort()
+  else signal.addEventListener('abort', forwardAbort, { once: true })
   const timer = setTimeout(() => controller.abort(), REASON_PROBE_DEADLINE_MS)
   let active = 0
   let searched = false

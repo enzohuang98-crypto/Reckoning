@@ -43,7 +43,8 @@ function verifiedMoves(facts: ExplanationFacts): Array<{ move: string } & MoveEv
     ...facts.compared.flatMap((item) => item.costs.flatMap(costMoves))
   ].map((item) => ({
     move: item.move,
-    captures: item.effect.kind === 'captures' || item.effect.kind === 'trades',
+    // 「接著要吃」的威脅也算：「防止卒5平6 吃相」是棋手的正常說法，而且目標已經驗證過。
+    captures: item.effect.kind !== 'checks',
     checks: item.effect.kind === 'checks'
   }))
   const plain = [

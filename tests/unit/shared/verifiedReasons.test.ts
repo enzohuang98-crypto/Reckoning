@@ -134,4 +134,10 @@ assert.deepEqual(verifyReasons({ positionFen: MATE, bestMove: 'i1i9' }, only(pro
   { kind: 'mates', line: ['車一進八'] }
 ])
 
+// 真實對局（未參與規則調整）：首選之後紅方照樣能走車八進六捉同一隻卒，只是評分回到正常。
+// 棋盤上打得到就不能說「這一手就不成立了」。
+const persists = verify('threat-still-works')
+assert.equal(byId('threat-still-works').probes.threatAfterBest?.moves[1], 'b0b6')
+assert.equal(JSON.stringify(persists.reasons).includes('車八進六'), false)
+
 console.log('verified reason tests passed')
